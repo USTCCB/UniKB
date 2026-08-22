@@ -1,0 +1,15 @@
+[32m2026-08-22 21:37:09[0m | [1mINFO    [0m | [36mapp.main[0m:[36mlifespan[0m - [1mUniKB v0.1.0 starting... env=dev[0m
+INFO:     127.0.0.1:5968 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9442 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2390 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12803 - "GET /api/v1/health HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:12805 - "POST /api/v1/auth/register HTTP/1.1" 200 OK
+[32m2026-08-22 22:08:02[0m | [1mINFO    [0m | [36mapp.core.kb_registry[0m:[36mensure_kb_for_write[0m - [1mCreated new KB: kb_id=kb-u1787407682 owner=u1787407682[0m
+[32m2026-08-22 22:08:10[0m | [1mINFO    [0m | [36mapp.rag.embedding[0m:[36mget_embedding_service[0m - [1mUsing FakeEmbeddingService (UNIKB_FAKE_EMBEDDING=1)[0m
+[32m2026-08-22 22:08:10[0m | [1mINFO    [0m | [36mapp.rag.numpy_vector_store[0m:[36madd[0m - [1mNumpyVectorStore[kb_kb-u1787407682] upsert 1 (total 1)[0m
+[32m2026-08-22 22:08:10[0m | [1mINFO    [0m | [36mapp.api.documents[0m:[36mupload_document[0m - [1mIndexed 产品手册.md -> 1 chunks (doc_id=doc_2f9dacf63cd1)[0m
+INFO:     127.0.0.1:12806 - "POST /api/v1/documents/upload HTTP/1.1" 200 OK
+[32m2026-08-22 22:08:14[0m | [1mINFO    [0m | [36mapp.rag.bm25_store[0m:[36m_do_build[0m - [1mBM25 index built: 1 docs[0m
+[32m2026-08-22 22:08:22[0m | [33m[1mWARNING [0m | [36mapp.rag.reranker[0m:[36mrerank[0m - [33m[1mRerank failed, fallback to original order: tokenizers>=0.22.0,<=0.23.0 is required for a normal functioning of this module, but found tokenizers==0.20.3.
+Try: `pip install transformers -U` or `pip install -e '.[dev]'` if you're working with git main[0m
+INFO:     127.0.0.1:12820 - "POST /api/v1/chat HTTP/1.1" 500 Internal Server Error
