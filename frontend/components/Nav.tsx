@@ -14,8 +14,11 @@ export default function Nav() {
   return (
     <header className="topbar">
       <div className="brand">
-        Uni<span>KB</span>
-        <small className="muted">· 企业级 RAG 知识库</small>
+        <span className="logo-mark">U</span>
+        <span>
+          Uni<span className="grad">KB</span>
+          <small className="muted"> · 企业级 RAG 知识库</small>
+        </span>
       </div>
       <nav className="tabs">
         {TABS.map((t) => (
@@ -28,7 +31,10 @@ export default function Nav() {
           </Link>
         ))}
       </nav>
-      <span className="muted" style={{ fontSize: 12 }}>本地演示 · 免登录</span>
+      <span className="status-pill">
+        <i className="dot" />
+        本地演示 · 免登录
+      </span>
     </header>
   );
 }

@@ -16,6 +16,13 @@ type Msg = {
   sources: Source[];
 };
 
+const SUGGESTIONS = [
+  "UniKB 支持哪些 LLM？",
+  "如何启用 LangFuse？",
+  "产品的定价方案是什么？",
+  "混合检索是怎么工作的？",
+];
+
 export default function ChatPage() {
   const [token, setToken] = useState("");
   const [q, setQ] = useState("");
@@ -129,7 +136,7 @@ export default function ChatPage() {
 
   return (
     <div className="chat-page">
-      <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
+      <div className="row chat-toolbar" style={{ justifyContent: "space-between" }}>
         <div className="row">
           <select value={mode} onChange={(e) => setMode(e.target.value as any)}>
             <option value="rag">RAG 模式</option>
@@ -140,21 +147,45 @@ export default function ChatPage() {
               <option key={n} value={n}>top_k={n}</option>
             ))}
           </select>
-          <span className="muted">session: {sessionId ?? "(新会话)"}</span>
+          <span className="muted mono">session: {sessionId ?? "(新会话)"}</span>
         </div>
         <button className="ghost" onClick={newChat}>新会话</button>
       </div>
 
       <div className="messages">
         {messages.length === 0 && (
-          <div className="muted" style={{ padding: 24, textAlign: "center" }}>
-            开始提问，比如「UniKB 支持哪些 LLM？」或「如何启用 LangFuse？」
+          <div className="chat-hero">
+            <div className="hero-badge">Multi-Agent · Hybrid Search · Rerank</div>
+            <h1 className="hero-title">
+              Hi，我是 <span className="grad">UniKB</span> 助手
+            </h1>
+            <p className="hero-sub">
+              基于你的知识库完成检索、重排与生成，引用可溯源。免登录，直接开始提问。
+            </p>
+            <div className="suggs">
+              {SUGGESTIONS.map((s) => (
+                <button key={s} className="sugg" onClick={() => setQ(s)}>
+                  {s}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {messages.map((m, i) => (
           <div key={i} className={"bubble " + m.role}>
             <div className="role">{m.role === "user" ? "你" : "助手"}</div>
-            <div className="content">{m.content || (loading && i === messages.length - 1 ? "▍" : "")}</div>
+            <div className="content">
+              {m.content ||
+                (loading && i === messages.length - 1 ? (
+                  <span className="typing">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                ) : (
+                  ""
+                ))}
+            </div>
             {m.sources.length > 0 && (
               <details className="sources">
                 <summary>引用 {m.sources.length} 条</summary>
@@ -181,7 +212,14 @@ export default function ChatPage() {
           }}
         />
         <button onClick={ask} disabled={loading || !q.trim()}>
-          {loading ? "生成中..." : "发送"}
+          {loading ? (
+            <>
+              <span className="spinner" />
+              生成中
+            </>
+          ) : (
+            "发送"
+          )}
         </button>
       </div>
 

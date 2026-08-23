@@ -81,6 +81,12 @@ export default function SourcesPage() {
 
   return (
     <div className="sources-page">
+      <div className="page-head">
+        <h1>
+          知识检索 <span className="grad">Sources</span>
+        </h1>
+        <p className="muted">Hybrid Search（BM25 + 向量 + RRF 融合）→ Cross-Encoder 重排</p>
+      </div>
       <div className="card">
         <h3>知识库检索 (Hybrid Search + Rerank)</h3>
         <div className="row">

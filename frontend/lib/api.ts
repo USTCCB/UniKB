@@ -1,5 +1,10 @@
 // 统一的 API 客户端, 自动带 token (HttpOnly cookie + credentials: include)
-const API = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
+// 防御性 trim：NEXT_PUBLIC_API_BASE 若被复制粘贴带了尾随空格 / 换行，模板字面量拼出
+// "http://localhost:8000 /api/v1/..." 会让 fetch 抛 TypeError。
+// 同时去掉尾随 /，避免 "http://localhost:8000//api/v1/..." 这种双斜杠。
+const API = (process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000")
+  .trim()
+  .replace(/\/+$/, "");
 
 // 本地演示默认知识库（已预置示例文档，免登录即可对话）
 export const DEMO_KB = "kb-demo";

@@ -73,6 +73,12 @@ export default function UploadPage() {
 
   return (
     <div className="upload-page">
+      <div className="page-head">
+        <h1>
+          上传文档 <span className="grad">Upload</span>
+        </h1>
+        <p className="muted">拖拽文件即可入库：解析 → 切块 → BM25 + 向量双写</p>
+      </div>
       <div className="card">
         <h3>拖拽文档到下方区域</h3>
         <div

@@ -30,3 +30,6 @@ backend/data/
 
 # WorkBuddy 项目内存/缓存（含本地笔记，不要进版本库）
 .workbuddy/
+
+# 本地 UI 预览截图（本地排错用，不进版本库）
+ui_preview/

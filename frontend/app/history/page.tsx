@@ -69,9 +69,11 @@ export default function HistoryPage() {
 
   return (
     <div className="history-page">
-      <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
-        <h2 style={{ margin: 0 }}>历史会话</h2>
-        <span className="muted">{user} · {sessions?.length ?? 0} 个会话</span>
+      <div className="page-head">
+        <h1>
+          历史会话 <span className="grad">History</span>
+        </h1>
+        <p className="muted">{user} · {sessions?.length ?? 0} 个会话</p>
       </div>
 
       {error && <div className="err">{error}</div>}
