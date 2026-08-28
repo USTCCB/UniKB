@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 阶段4 · 接口与安全详解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#0a0e14; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --purple:#bc8cff; --red:#ff7b72; --cyan:#39c5cf; }
+  *{box-sizing:border-box}
+  body{margin:0 auto;background:var(--bg);color:var(--text);line-height:1.7;
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    padding:30px 34px 70px;max-width:1120px}
+  h1{font-size:24px;margin:0 0 4px;padding-bottom:12px;border-bottom:2px solid var(--border)}
+  h2{font-size:19px;margin:36px 0 12px;color:var(--blue);border-left:4px solid var(--blue);padding-left:10px}
+  h3{font-size:15px;color:var(--purple);margin:20px 0 6px}
+  p{margin:9px 0}
+  .lead{color:var(--muted);font-size:14px}
+  .file{display:inline-block;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:2px 9px;font-family:monospace;font-size:12.5px;color:var(--green)}
+  pre{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow:auto;font-family:"SF Mono",Consolas,monospace;font-size:12.3px;line-height:1.55;color:#c9d1d9}
+  code{background:#21262d;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12.5px;color:#79c0ff}
+  .note{background:rgba(210,153,34,.12);border:1px solid rgba(210,153,34,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .key{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .warn{background:rgba(255,123,114,.12);border:1px solid rgba(255,123,114,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  table{border-collapse:collapse;width:100%;font-size:12.8px;margin:12px 0}
+  th,td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel);color:var(--muted)}
+  ul{margin:8px 0;padding-left:20px} li{margin:5px 0}
+  svg{display:block;margin:14px auto;background:var(--panel);border:1px solid var(--border);border-radius:10px}
+  .step{display:inline-block;min-width:22px;height:22px;line-height:22px;text-align:center;background:var(--blue);color:#04111f;font-weight:700;border-radius:50%;font-size:12px;margin-right:6px}
+</style>
+</head>
+<body>
+<h1>UniKB · 阶段4 · 接口与安全详解</h1>
+<p class="lead">问答接口（SSE 流式）、JWT 双轨鉴权、KB ACL 越权防护、登录/Chat 限流。核心文件：<code>api/chat.py</code>、<code>api/auth.py</code>、<code>core/security.py</code>、<code>core/kb_registry.py</code>、<code>core/rate_limit.py</code>、<code>core/streaming.py</code>。</p>
+
+<h2>0. 请求生命周期（chat/stream）</h2>
+<svg width="820" height="250" viewBox="0 0 820 250" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,PingFang SC,sans-serif">
+  <defs><marker id="s4" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#58a6ff"/></marker></defs>
+  <rect x="20" y="100" width="150" height="44" rx="8" fill="#161b22" stroke="#58a6ff"/>
+  <text x="95" y="127" fill="#58a6ff" font-size="12.5" text-anchor="middle">请求到达</text>
+  <rect x="200" y="100" width="160" height="44" rx="8" fill="#161b22" stroke="#bc8cff"/>
+  <text x="280" y="122" fill="#bc8cff" font-size="12" text-anchor="middle">get_current_user</text>
+  <text x="280" y="138" fill="#8b949e" font-size="10.5" text-anchor="middle">Bearer→cookie</text>
+  <rect x="390" y="100" width="170" height="44" rx="8" fill="#161b22" stroke="#d29922"/>
+  <text x="475" y="122" fill="#d29922" font-size="12" text-anchor="middle">chat 限流 / ACL</text>
+  <text x="475" y="138" fill="#8b949e" font-size="10.5" text-anchor="middle">429 / ensure_kb_for_read</text>
+  <rect x="590" y="100" width="200" height="44" rx="8" fill="#161b22" stroke="#3fb950"/>
+  <text x="690" y="122" fill="#3fb950" font-size="12" text-anchor="middle">retrieve_and_rerank</text>
+  <text x="690" y="138" fill="#8b949e" font-size="10.5" text-anchor="middle">+ LLM 流式 → SSE</text>
+  <path d="M170,122 L200,122" stroke="#58a6ff" stroke-width="1.5" fill="none" marker-end="url(#s4)"/>
+  <path d="M360,122 L390,122" stroke="#58a6ff" stroke-width="1.5" fill="none" marker-end="url(#s4)"/>
+  <path d="M560,122 L590,122" stroke="#58a6ff" stroke-width="1.5" fill="none" marker-end="url(#s4)"/>
+  <text x="30" y="60" fill="#ff7b72" font-size="11">401: 缺/无效 token</text>
+  <text x="410" y="60" fill="#ff7b72" font-size="11">403: ACL 越权 / 429: 限流</text>
+</svg>
+
+<h2>1. SSE 流式问答 chat.py</h2>
+<p><span class="file">app/api/chat.py</span>。两个端点：<code>POST /api/v1/chat</code>（一次性）、<code>POST /api/v1/chat/stream</code>（SSE 流式）。</p>
+<h3>1.1 统一检索链路（非 agent 分支）</h3>
+<pre>@router.post("/stream")
+async def chat_stream(req, request, user=Depends(get_current_user)):
+    _check_chat_quota_or_429(user, request)
+    ensure_kb_for_read(req.kb_id, user)              # 进入流式前先校验 ACL
+    async def event_gen():
+        retriever = get_retriever(req.kb_id)
+        if req.mode == "agent":
+            ...                                       # 见下
+        reranked = (await retrieve_and_rerank(req.question, kb_id=req.kb_id, retriever=retriever))[:req.top_k]
+        for c in reranked:                            # 先推 source 事件
+            yield "data: " + json.dumps({"type":"source","data":{...}}, ensure_ascii=False) + "\n\n"
+        prompt = _build_prompt(req.question, reranked)
+        async for token in sync_iter_to_async(get_llm().stream(prompt)):   # LLM 流式
+            text = getattr(token, "content", token) or ""
+            if text:
+                yield "data: " + json.dumps({"type":"token","data":{"text":text}}, ensure_ascii=False) + "\n\n"
+        yield "data: {\"type\":\"done\"}\n\n"
+    return StreamingResponse(event_gen(), media_type="text/event-stream")</pre>
+<div class="key">📌 非 agent 分支<strong>复用 <code>retrieve_and_rerank</code></strong>（与 run_rag、评估脚本同一套），保证线上问答与离线评估行为一致。所有 CPU 密集调用（检索/重排/LLM）都卸线程池，不阻塞事件循环。</div>
+<h3>1.2 agent 分支的真实"分步流"</h3>
+<pre># graph.stream() 每跑完一个节点就 yield {node: state_after}
+q: "queue.Queue" = queue.Queue()
+def _runner():
+    for step in graph.stream(state_in):
+        for _node, ns in step.items():
+            new_entries = ns.get("trace", [])[last_trace_len:]   # 增量 trace
+            q.put(("trace", new_entries))
+    q.put(("done", last_final))
+t = threading.Thread(target=_runner, daemon=True); t.start()
+while True:
+    kind, payload = await asyncio.to_thread(q.get)              # 事件循环里拉
+    if kind == "trace":
+        for step in payload:
+            yield "data: " + json.dumps({"type":"trace","data":step}, ...) + "\n\n"
+    elif kind == "done":
+        final_text = payload; break
+yield "data: " + json.dumps({"type":"token","data":{"text":final_text}}, ...) + "\n\n"</pre>
+<div class="note">⚠️ agent 分支把 <code>graph.stream</code> 放进守护线程，每跑完一个节点经 queue 把 trace 喂给事件循环——SSE 是<strong>真正的分步反馈</strong>（Planner→Retriever→Coder→Reviewer 逐步可见），不是等整图跑完才吐。<code>sync_iter_to_async</code>（<code>core/streaming.py</code>）把同步 LLM <code>.stream()</code> 迭代器搬进线程池，通过 asyncio.Queue 跨线程传递，每轮 token 不阻塞主循环。</div>
+
+<h2>2. JWT 双轨鉴权</h2>
+<p><span class="file">app/api/deps.py</span> + <span class="file">app/core/security.py</span> + <span class="file">app/api/auth.py</span>。</p>
+<pre># deps.py: 优先 Bearer, 回退 HttpOnly cookie
+def get_current_user(request, creds=Depends(bearer_scheme)):
+    token = creds.credentials or ""                  # Authorization: Bearer xxx
+    if not token:
+        token = request.cookies.get("unikb_token") or ""   # 前端自动带
+    if not token: raise HTTPException(401, "Missing token")
+    sub = verify_token(token)
+    if not sub: raise HTTPException(401, "Invalid token")
+    return sub
+
+# security.py: JWT 签发/校验 + 生产 fail-fast
+def create_access_token(subject, expires_delta=None):
+    payload = {"sub":subject, "exp":..., "iat":...}
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+def verify_token(token): return jwt.decode(...).get("sub") or None</pre>
+<pre># auth.py: 登录成功种 HttpOnly cookie
+def _set_auth_cookie(response, token, expire_seconds):
+    response.set_cookie(key="unikb_token", value=token, max_age=expire_seconds,
+        httponly=True,                  # JS 读不到, 防 XSS 窃 token
+        secure=is_prod,                 # prod 才强制 https
+        samesite="strict" if is_prod else "lax", path="/")
+# 密码用 bcrypt: hash_password / verify_password (passlib CryptContext)</pre>
+<div class="key">📌 <strong>双轨</strong>：前端用 cookie（HttpOnly + SameSite，XSS 读不到，自动随 credentials 带）；脚本/第三方工具用 Bearer。密码 bcrypt 哈希。生产环境 <code>is_default_jwt_secret</code> 检测到 jwt_secret 还是默认值/弱口令 → 启动 fail-fast 拒绝，防留后门。</div>
+
+<h2>3. KB ACL 越权防护（IDOR）</h2>
+<p><span class="file">app/core/kb_registry.py</span>。<code>kb_id</code> 会拼进文件名（<code>bm25_{kb_id}.pkl</code>）和 Chroma collection 名（<code>kb_{kb_id}</code>），所以先严格校验再放行。</p>
+<pre>_KB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")     # 字母数字下划线连字符, 1~64
+def validate_kb_id(kb_id):                           # 非法直接 400
+    if not _KB_ID_RE.match((kb_id or "").strip()):
+        raise HTTPException(400, "非法的 kb_id")
+    return kb_id.strip()
+
+def ensure_kb_for_read(kb_id, user):
+    kb_id = validate_kb_id(kb_id)
+    if is_public_kb(kb_id): return ...               # 公共白名单直接放行
+    kb = get_kb(kb_id)
+    if kb is None: raise HTTPException(404, "知识库不存在")   # 不区分不存在/无权
+    if kb.owner != user: raise HTTPException(403, "无权访问该知识库")
+    return kb
+
+def ensure_kb_for_write(kb_id, user):
+    kb_id = validate_kb_id(kb_id)
+    if kb_id in _public_kb_ids():                    # 公共 kb 不可写入
+        raise HTTPException(403, "公共知识库不可写入")
+    with _LOCK:
+        raw = data.get(kb_id)
+        if raw is None:                              # 不存在 → 自动创建并归属当前用户
+            data[kb_id] = KnowledgeBase(kb_id, owner=user).to_dict(); _save_unlocked(data); return ...
+        if KnowledgeBase.from_dict(kb_id, raw).owner != user:
+            raise HTTPException(403, "无权访问该知识库")
+        return ...</pre>
+<div class="warn">⚠️ 纵深防御：<code>retriever.py</code> 的 <code>HybridRetriever.__init__</code> 还会再调一次 <code>is_valid_kb_id</code>，保证 Agent/评估脚本等非 HTTP 调用方也不能构造 <code>../../x</code> 路径穿越。私有 kb 不存在时统一返回 404，不区分"不存在"和"无权访问"，避免泄露 kb 是否存在。</div>
+
+<h2>4. 限流（登录 + Chat）</h2>
+<p><span class="file">app/core/rate_limit.py</span>。进程内实现（标准库 threading+time，无新依赖）。</p>
+<pre># 登录暴力破解: 同 (ip|username) 5min 内失败 5 次 → 锁定 15min
+def check_login_failure(username, ip):
+    key = ("login", f"{ip}|{username}")
+    until = _FAIL_LOCK.get(key)
+    if until and until &gt; now: return RateLimitDecision(allowed=False, retry_after=until-now, ...)
+    dq = _FAIL_WINDOW.setdefault(key, deque())
+    while dq and dq[0] &lt; now - window: dq.popleft()
+    if len(dq) &gt;= rate_limit_login_fail_max:
+        _FAIL_LOCK[key] = now + lock_sec; return RateLimitDecision(allowed=False, ...)
+    return RateLimitDecision(allowed=True)
+
+# Chat 配额: 每 user 每分钟 N 次 (默认 20)
+def check_chat_quota(user, ip):
+    identifier = user or ip
+    dq = _CHAT_BUCKET.setdefault(("chat", identifier), deque())
+    while dq and dq[0] &lt; now - 60: dq.popleft()
+    if len(dq) &gt;= rate_limit_chat_per_min: return RateLimitDecision(allowed=False, ...)
+    dq.append(now); return RateLimitDecision(allowed=True)</pre>
+<div class="key">📌 登录用<strong>滑动窗口 + 锁定</strong>（5min/5次/锁15min）；Chat 用<strong>固定窗口令牌桶</strong>（每用户每分钟 20）。超阈值返回 429 + <code>Retry-After</code>。<code>rate_limit_enabled</code> 可一键关（测试防 flaky）。多进程部署各自算各的，但登录暴力破解 5 次即锁，单进程足够防爆。</div>
+
+<h2>5. 易踩坑</h2>
+<table>
+<tr><th>环节</th><th>坑</th><th>对策</th></tr>
+<tr><td>鉴权</td><td>只支持 cookie 或只支持 Bearer</td><td>双轨：Bearer 优先，回退 cookie</td></tr>
+<tr><td>Cookie</td><td>非 HttpOnly → XSS 窃 token</td><td>httponly=True + SameSite</td></tr>
+<tr><td>ACL</td><td>kb_id 路径穿越</td><td><code>^[A-Za-z0-9_-]{1,64}$</code> 双重校验</td></tr>
+<tr><td>ACL</td><td>泄露私有 kb 是否存在</td><td>不存在统一 404，不区分无权</td></tr>
+<tr><td>限流</td><td>登录被暴力破解</td><td>滑动窗口失败计数 + 锁定 15min</td></tr>
+<tr><td>生产</td><td>jwt_secret 默认值上线</td><td>prod 检测到弱口令 fail-fast 启动</td></tr>
+<tr><td>流式</td><td>graph.invoke 卡事件循环</td><td>卸线程池 + queue 推 trace</td></tr>
+</table>
+
+<h2>6. 本阶段该掌握的 5 件事</h2>
+<div class="key">✅ ① 鉴权双轨（Bearer+cookie）；② 密码 bcrypt、cookie HttpOnly；③ kb_id 严格白名单防穿越；④ 私有 kb 404 不泄露存在性；⑤ 登录滑动窗口锁定 + Chat 令牌桶。过关进入阶段5 看评估调优。</div>
+</body>
+</html>

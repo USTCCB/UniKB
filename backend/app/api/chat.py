@@ -2,7 +2,6 @@
 from __future__ import annotations
 import asyncio
 import json
-import queue
 import threading
 import uuid
 
@@ -10,7 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from app.agents.graph import build_agent_graph
+from app.agents.graph import build_agent_graph, new_agent_state
 from app.agents.llm_router import get_llm
 from app.api.deps import get_current_user
 from app.core.kb_registry import ensure_kb_for_read
@@ -106,23 +105,30 @@ async def chat_stream(req: ChatRequest, request: Request, user: str = Depends(ge
                 # 进一步: 用 graph.stream() 在 threadpool 内部每跑完一个节点, 就通过
                 # queue 把这个节点的 trace 喂给事件循环, 推到前端, 而不是等整图跑完
                 # 才吐. 这样 SSE 是真正的"分步反馈", 而不是延迟一致性.
-                from langchain_core.messages import HumanMessage
-
                 graph = build_agent_graph()
-                state_in = {
-                    "messages": [HumanMessage(content=req.question)],
-                    # 关键: 把 req.kb_id 显式塞进 state, 让 retriever_node 走正确 kb.
-                    "kb_id": req.kb_id,
-                    "plan": "",
-                    "retrieved": "",
-                    "draft": "",
-                    "final": "",
-                    "trace": [],
-                    "retry_count": 0,
-                    "last_reviewer_reason": "",
-                }
+                # 初始 state 由 graph 模块的工厂统一构造: 这个 9 键 dict 原先在
+                # chat / chat_stream / pipeline 三处各复制了一份, 加字段时漏改
+                # 一处就要到运行时才炸 (TypedDict 无默认值, 读 state["k"] 直接 KeyError).
+                state_in = new_agent_state(req.question, req.kb_id)
 
-                q: "queue.Queue[tuple[str, object]]" = queue.Queue()
+                # asyncio.Queue + call_soon_threadsafe, 取代原来的
+                # threading.Queue + asyncio.to_thread(q.get).
+                # 旧写法里 `await asyncio.to_thread(q.get)` 会把一个线程池 worker
+                # 永久阻塞在空队列上: 生成器被取消时(asyncio 取消不会中断已在
+                # 运行的线程任务)这个 worker 回不来, 每个提前断开的 agent 请求
+                # 都会占住一个线程直到 graph 跑完. 改成事件循环侧 await 一个
+                # asyncio.Queue 后, 取消可以立刻生效.
+                loop = asyncio.get_running_loop()
+                q: "asyncio.Queue[tuple[str, object]]" = asyncio.Queue()
+                # 客户端断开时置位, 让后台线程尽早从 graph.stream 循环里退出.
+                cancelled = threading.Event()
+
+                def _emit(item) -> None:
+                    try:
+                        loop.call_soon_threadsafe(q.put_nowait, item)
+                    except RuntimeError:
+                        # 事件循环已关闭 (请求结束/进程退出), 丢弃即可.
+                        pass
 
                 def _runner():
                     try:
@@ -130,6 +136,8 @@ async def chat_stream(req: ChatRequest, request: Request, user: str = Depends(ge
                         last_trace_len = 0
                         last_final = ""
                         for step in graph.stream(state_in):
+                            if cancelled.is_set():
+                                break
                             for _node_name, ns in step.items():
                                 if not isinstance(ns, dict):
                                     continue
@@ -138,34 +146,39 @@ async def chat_stream(req: ChatRequest, request: Request, user: str = Depends(ge
                                 last_trace_len = len(curr_trace)
                                 last_final = ns.get("final", last_final) or last_final
                                 if new_entries:
-                                    q.put(("trace", new_entries))
+                                    _emit(("trace", new_entries))
                         # 整图跑完, 把 final 一起 push 到 queue, 客户端从 token 事件里拿.
-                        q.put(("done", last_final))
+                        _emit(("done", last_final))
                     except Exception as e:  # pragma: no cover
-                        q.put(("error", e))
+                        _emit(("error", e))
 
                 t = threading.Thread(target=_runner, daemon=True)
                 t.start()
 
-                # 在事件循环里 round-robin 拉取 trace 事件, 真正流式.
+                # 在事件循环里 await asyncio.Queue, 取消可以立刻生效.
                 final_text = ""
-                while True:
-                    kind, payload = await asyncio.to_thread(q.get)
-                    if kind == "trace":
-                        for step in payload:
+                try:
+                    while True:
+                        kind, payload = await q.get()
+                        if kind == "trace":
+                            for step in payload:
+                                yield "data: " + json.dumps(
+                                    {"type": "trace", "data": step}, ensure_ascii=False
+                                ) + "\n\n"
+                        elif kind == "error":
+                            err = payload
+                            logger.exception("agent stream error: " + str(err))
                             yield "data: " + json.dumps(
-                                {"type": "trace", "data": step}, ensure_ascii=False
+                                {"type": "error", "data": {"msg": str(err)}}, ensure_ascii=False
                             ) + "\n\n"
-                    elif kind == "error":
-                        err = payload
-                        logger.exception("agent stream error: " + str(err))
-                        yield "data: " + json.dumps(
-                            {"type": "error", "data": {"msg": str(err)}}, ensure_ascii=False
-                        ) + "\n\n"
-                        return
-                    elif kind == "done":
-                        final_text = payload or ""
-                        break
+                            return
+                        elif kind == "done":
+                            final_text = payload or ""
+                            break
+                finally:
+                    # 客户端断开 / 生成器被关闭 (GeneratorExit) / 出错, 都置位让
+                    # 后台线程在下一个节点边界退出, 不再空转到整图跑完.
+                    cancelled.set()
 
                 # 用一个 token 事件收尾 (跟 RAG 分支 SSE 协议一致).
                 if final_text:
@@ -208,20 +221,8 @@ async def chat_stream(req: ChatRequest, request: Request, user: str = Depends(ge
 
 
 async def _chat_agent(req: ChatRequest) -> ChatResponse:
-    from langchain_core.messages import HumanMessage
     graph = build_agent_graph()
-    state_in = {
-        "messages": [HumanMessage(content=req.question)],
-        # 关键: 把 req.kb_id 显式塞进 state, 让 retriever_node 走正确 kb.
-        "kb_id": req.kb_id,
-        "plan": "",
-        "retrieved": "",
-        "draft": "",
-        "final": "",
-        "trace": [],
-        "retry_count": 0,
-        "last_reviewer_reason": "",
-    }
+    state_in = new_agent_state(req.question, req.kb_id)
     # graph.invoke 是同步阻塞, 卸到 threadpool 不阻塞 FastAPI 事件循环.
     result = await asyncio.to_thread(graph.invoke, state_in)
     sid = req.session_id or ("sess_" + uuid.uuid4().hex[:8])

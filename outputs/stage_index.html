@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 阶段总索引 · 详细代码讲解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --purple:#bc8cff; --cyan:#39c5cf; }
+  *{box-sizing:border-box}
+  body{margin:0 auto;background:var(--bg);color:var(--text);line-height:1.7;
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    padding:30px 34px 60px;max-width:1000px}
+  h1{font-size:24px;margin:0 0 4px;padding-bottom:12px;border-bottom:2px solid var(--border)}
+  .lead{color:var(--muted);font-size:14px;margin-bottom:18px}
+  .card{display:block;text-decoration:none;background:var(--panel);border:1px solid var(--border);
+    border-radius:10px;padding:14px 18px;margin:12px 0;transition:.15s}
+  .card:hover{border-color:var(--blue);transform:translateX(3px)}
+  .card .top{display:flex;align-items:center;gap:10px}
+  .badge{display:inline-block;min-width:34px;height:24px;line-height:24px;text-align:center;
+    border-radius:6px;font-weight:700;font-size:13px;color:#04111f}
+  .b0{background:var(--cyan)} .b1{background:var(--blue)} .b2{background:var(--green)}
+  .b3{background:var(--purple)} .b4{background:var(--amber)} .b5{background:#ff7b72}
+  .card h3{margin:0;color:var(--text);font-size:16px}
+  .card p{margin:6px 0 0;color:var(--muted);font-size:13px}
+  .filetag{font-family:monospace;font-size:11.5px;color:var(--green);background:#0a0e14;
+    border:1px solid var(--border);border-radius:5px;padding:1px 6px}
+  .foot{color:var(--muted);font-size:12px;margin-top:22px;border-top:1px solid var(--border);padding-top:12px}
+</style>
+</head>
+<body>
+<h1>UniKB · 学习路径总索引</h1>
+<p class="lead">每个阶段一份「像 stage1 那样详细」的 HTML：内嵌流程图 + 全量带注释源码 + 参数/坑位表 + 验证命令。先看「框架总览」建立全局地图，再按顺序从阶段0 看到阶段5。</p>
+
+<a class="card" href="framework_overview.html">
+  <div class="top"><span class="badge b0">◎</span><h3>框架总览 · 48 个源文件的全局地图</h3></div>
+  <p>六层架构图（api / agents / rag / core / schemas / db / mcp）+ 每个文件职责表 + 两条请求生命周期（上传 / 问答）+ 阅读顺序。先有地图再看细节。 <span class="filetag">main.py · 全目录</span></p>
+</a>
+
+<a class="card" href="stage0_setup_deep.html">
+  <div class="top"><span class="badge b0">0</span><h3>阶段0 · 跑起来</h3></div>
+  <p>环境要求、Windows 双击启动（start_unikb.bat）、Docker Compose 两种模式、.env 配置要点、验证闭环、常见坑。 <span class="filetag">start_unikb.bat · docker-compose.yml · .env.example</span></p>
+</a>
+
+<a class="card" href="stage1_ingest_deep.html">
+  <div class="top"><span class="badge b1">1</span><h3>阶段1 · 入库链路</h3></div>
+  <p>上传编排 → 解析 → 清洗（42 条规则）→ 自适应切分 → 元数据增强(HyDE) → 向量化 → 落 Chroma/BM25 双索引。 <span class="filetag">documents.py · parser/cleaner/chunker/metadata/embedding/vector_store/bm25_store</span></p>
+</a>
+
+<a class="card" href="stage2_retrieval_deep.html">
+  <div class="top"><span class="badge b2">2</span><h3>阶段2 · 检索与重排</h3></div>
+  <p>查询改写 → 每 query 混合召回(BM25+向量) → RRF 融合 → 父文档连坐 → 多 query 再融合 → Cross-Encoder 重排(截断60→精排25)。 <span class="filetag">retriever.py · reranker.py · query_rewrite.py · pipeline.py</span></p>
+</a>
+
+<a class="card" href="stage3_agent_deep.html">
+  <div class="top"><span class="badge b3">3</span><h3>阶段3 · Agent 回环</h3></div>
+  <p>LangGraph 状态图 Planner→Retriever→Coder→Reviewer；add_conditional_edges 真回环；MAX_REVIEWER_RETRIES=2 防死循环；kb_id ACL；safe_eval。 <span class="filetag">graph.py · llm_router.py · tools.py · safe_eval.py</span></p>
+</a>
+
+<a class="card" href="stage4_api_security_deep.html">
+  <div class="top"><span class="badge b4">4</span><h3>阶段4 · 接口与安全</h3></div>
+  <p>SSE 流式问答（真分步 trace）、JWT 双轨(HttpOnly cookie + Bearer)、KB ACL 越权防护、登录滑动窗口锁定 + Chat 滑动窗口限流(20/min)。 <span class="filetag">chat.py · auth.py · security.py · kb_registry.py · rate_limit.py</span></p>
+</a>
+
+<a class="card" href="stage5_eval_deep.html">
+  <div class="top"><span class="badge b5">5</span><h3>阶段5 · 评估与调优</h3></div>
+  <p>离线 Recall@K（集合交集防虚高）、RAGAS 四指标自动评估（fake 模式 stub vertexai 跑通）、config.py 灰度开关 A/B。 <span class="filetag">evaluate.py · tests/run_ragas_eval.py · config.py</span></p>
+</a>
+
+<div class="foot">所有文档位于 <span class="filetag">E:\UniKB-main\outputs\</span>。阶段1 为最早一版（stage1_ingest_guide.html）的深化版，这里用 stage1_ingest_deep.html。点击任意卡片在浏览器打开。</div>
+</body>
+</html>

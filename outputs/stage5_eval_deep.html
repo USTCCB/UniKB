@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 阶段5 · 评估与调优详解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#0a0e14; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --purple:#bc8cff; --red:#ff7b72; --cyan:#39c5cf; }
+  *{box-sizing:border-box}
+  body{margin:0 auto;background:var(--bg);color:var(--text);line-height:1.7;
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    padding:30px 34px 70px;max-width:1120px}
+  h1{font-size:24px;margin:0 0 4px;padding-bottom:12px;border-bottom:2px solid var(--border)}
+  h2{font-size:19px;margin:36px 0 12px;color:var(--blue);border-left:4px solid var(--blue);padding-left:10px}
+  h3{font-size:15px;color:var(--purple);margin:20px 0 6px}
+  p{margin:9px 0}
+  .lead{color:var(--muted);font-size:14px}
+  .file{display:inline-block;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:2px 9px;font-family:monospace;font-size:12.5px;color:var(--green)}
+  pre{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow:auto;font-family:"SF Mono",Consolas,monospace;font-size:12.3px;line-height:1.55;color:#c9d1d9}
+  code{background:#21262d;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12.5px;color:#79c0ff}
+  .note{background:rgba(210,153,34,.12);border:1px solid rgba(210,153,34,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .key{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .warn{background:rgba(255,123,114,.12);border:1px solid rgba(255,123,114,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  table{border-collapse:collapse;width:100%;font-size:12.8px;margin:12px 0}
+  th,td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel);color:var(--muted)}
+  ul{margin:8px 0;padding-left:20px} li{margin:5px 0}
+  svg{display:block;margin:14px auto;background:var(--panel);border:1px solid var(--border);border-radius:10px}
+  .step{display:inline-block;min-width:22px;height:22px;line-height:22px;text-align:center;background:var(--blue);color:#04111f;font-weight:700;border-radius:50%;font-size:12px;margin-right:6px}
+</style>
+</head>
+<body>
+<h1>UniKB · 阶段5 · 评估与调优详解</h1>
+<p class="lead">用数据驱动检索质量调优：离线 Recall@K（<code>evaluate.py</code>）+ RAGAS 四指标自动评估（<code>tests/run_ragas_eval.py</code>）+ config.py 灰度开关。核心思想：<strong>检索质量 &gt; 模型能力</strong>，调参要有量化依据。</p>
+
+<h2>0. 两套评估的关系</h2>
+<svg width="820" height="200" viewBox="0 0 820 200" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,PingFang SC,sans-serif">
+  <defs><marker id="s5" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#58a6ff"/></marker></defs>
+  <rect x="40" y="70" width="230" height="60" rx="10" fill="#161b22" stroke="#58a6ff"/>
+  <text x="155" y="95" fill="#58a6ff" font-size="13" text-anchor="middle">Recall@K 评估</text>
+  <text x="155" y="114" fill="#8b949e" font-size="11" text-anchor="middle">evaluate.py · 召回是否命中</text>
+  <rect x="330" y="70" width="230" height="60" rx="10" fill="#161b22" stroke="#3fb950"/>
+  <text x="445" y="95" fill="#3fb950" font-size="13" text-anchor="middle">RAGAS 评估</text>
+  <text x="445" y="114" fill="#8b949e" font-size="11" text-anchor="middle">faithfulness/precision/...</text>
+  <rect x="620" y="70" width="170" height="60" rx="10" fill="#161b22" stroke="#d29922"/>
+  <text x="705" y="95" fill="#d29922" font-size="13" text-anchor="middle">config.py 开关</text>
+  <text x="705" y="114" fill="#8b949e" font-size="11" text-anchor="middle">灰度调优</text>
+  <path d="M270,100 L330,100" stroke="#58a6ff" stroke-width="1.5" fill="none" marker-end="url(#s5)"/>
+  <path d="M560,100 L620,100" stroke="#3fb950" stroke-width="1.5" fill="none" marker-end="url(#s5)"/>
+  <text x="445" y="170" fill="#8b949e" font-size="11" text-anchor="middle">两者都吃 retrieve_and_rerank / run_rag 同一套链路</text>
+</svg>
+
+<h2>1. 离线 Recall@K（evaluate.py）</h2>
+<p><span class="file">app/rag/evaluate.py</span>。在 (question, relevant_chunk_ids) 数据集上统计检索命中率，对比"加/不加清洗、自适应切分、父文档召回、重排"前后差异。</p>
+<pre>def recall_at_k(relevant, retrieved, k):
+    if not relevant: return 1.0
+    if k &lt;= 0: return 0.0
+    rel_set = set(relevant)
+    top = list(retrieved)[:k]
+    hits = len(rel_set & set(top))          # 必须按集合交集, 不能逐条累加
+    return hits / len(rel_set)
+
+class RecallEvaluator:
+    DEFAULT_KS = (1, 3, 5, 10)
+    def evaluate(self, dataset, retrieve_fn, id_key="id"):
+        sum_recall = {k:0.0 for k in self.ks}
+        for item in dataset:
+            q = item["question"]
+            relevant = item.get("relevant_ids", []) or item.get("relevant", [])
+            ids = [r[id_key] for r in retrieve_fn(q) if r.get(id_key)]
+            for k in self.ks:
+                sum_recall[k] += recall_at_k(relevant, ids, k)
+        n = len(dataset) or 1
+        return {"n": len(dataset),
+                "recall": {f"@{k}": round(sum_recall[k]/n,4) for k in self.ks},
+                "per_question": [...]}
+    @staticmethod
+    def load_dataset(path):                 # 支持 JSONL 或 JSON 数组
+        ...</pre>
+<div class="warn">⚠️ <strong>集合交集而非逐条累加</strong>：父文档连坐会让同一个 chunk id 在候选里出现多次，逐条累加会把 Recall 算到 &gt;1.0，把指标刷虚高。必须用 <code>rel_set & set(top)</code>。</div>
+
+<h2>2. RAGAS 四指标自动评估（run_ragas_eval.py）</h2>
+<p><span class="file">tests/run_ragas_eval.py</span>。覆盖 4 个核心指标：</p>
+<table>
+<tr><th>指标</th><th>含义</th></tr>
+<tr><td><code>faithfulness</code></td><td>答案是否忠实于检索上下文（抑制幻觉）</td></tr>
+<tr><td><code>answer_relevancy</code></td><td>答案与问题的相关程度</td></tr>
+<tr><td><code>context_precision</code></td><td>检索结果里相关 chunk 的比例</td></tr>
+<tr><td><code>context_recall</code></td><td>回答问题所需信息被召回的比例</td></tr>
+</table>
+<pre># 运行(二选一)
+cd backend
+# fake 模式: 不调外部 LLM, CI/沙箱验证脚本通断
+python -m tests.run_ragas_eval --kb default \
+    --dataset ../data/eval/qa.jsonl \
+    --out ../data/eval/ragas_report.json \
+    --baseline-out ../data/eval/baseline.json \
+    --llm-mode fake_llm
+# 真实模型模式: 需 .env 配 LLM_API_KEY
+python -m tests.run_ragas_eval --kb default ... --llm-mode real_llm
+
+# 输出
+#   data/eval/ragas_report.json  : 完整报告(每条 question/answer/contexts/ground_truth)
+#   data/eval/baseline.json      : 精简 scores + 元信息, 适合提交仓库做 baseline 对比</pre>
+<h3>2.1 fake 模式如何跑通（工程亮点）</h3>
+<pre>def install_fakes():
+    os.environ["UNIKB_FAKE_EMBEDDING"] = "1"
+    emb_mod.get_embedding_service.cache_clear()
+    vs_mod.ChromaStore = FakeVectorStore        # 短路 chroma
+    bm_mod.BM25Store  = FakeBM25Store           # 短路 rank_bm25
+    rk_mod.CrossEncoderReranker = FakeReranker   # 短路 cross-encoder
+    rt_mod.HybridRetriever.__init__ = _fake_init  # 用 FAKE_DOCS_BY_KB 灌入假文档
+    lr_mod.get_llm.cache_clear(); lr_mod.get_llm = lambda: FakeLLM()</pre>
+<div class="key">📌 顺序很重要：设环境变量 → 清 lru_cache → 让 retriever 重新实例化 → monkey-patch。还<strong>stub 了 langchain_community.vertexai</strong>（ragas 0.1.10 import 链硬拉，沙箱里会元类冲突），让 import 跑通。fake 分数不代表真实模型效果（README 给出 baseline：faithfulness/context_precision/context_recall=1.0，answer_relevancy≈0.30 是因为 32 维哈希向量语义随机）。</div>
+
+<h2>3. 调优开关灰度（config.py）</h2>
+<p>所有检索质量开关集中在 <code>app/core/config.py</code>，可逐项开关做 A/B。</p>
+<table>
+<tr><th>开关</th><th>默认</th><th>关掉会怎样</th></tr>
+<tr><td><code>cleaner_enabled</code></td><td>True</td><td>不去除控制字符/页眉页脚/标记残留 → 向量噪声↑</td></tr>
+<tr><td><code>adaptive_chunking_enabled</code></td><td>True</td><td>长文档用默认 500 字符切碎 → 上下文碎片</td></tr>
+<tr><td><code>hyde_enabled</code></td><td>True</td><td>无假设问题锚点 → 问句/陈述句式差异大时召回↓</td></tr>
+<tr><td><code>parent_recall_enabled</code></td><td>True</td><td>召回孤立碎句 → LLM 上下文不完整</td></tr>
+<tr><td><code>rerank_candidate_pool</code></td><td>60</td><td>调小→Cross-Encoder 看更少候选（更快但召回上限↓）</td></tr>
+<tr><td><code>rerank_top_n</code></td><td>25</td><td>调小→喂给 LLM 的候选更少</td></tr>
+<tr><td><code>query_rewrite_enabled</code></td><td>True</td><td>复合问题只按原句检索 → 召回面窄</td></tr>
+</table>
+<div class="key">📌 调优方法论：先在干净数据集上跑 <code>RecallEvaluator</code> 拿到基线，逐项开关对比 Recall@1/3/5/10；再用 RAGAS 看 faithfulness/answer_relevancy 是否提升。<strong>检索质量占调优 60% 精力</strong>，清洗正则和自适应切分是性价比最高的两项。</div>
+
+<h2>4. 易踩坑</h2>
+<table>
+<tr><th>环节</th><th>坑</th><th>对策</th></tr>
+<tr><td>Recall</td><td>连坐让同 id 多出现 → Recall&gt;1</td><td>集合交集 <code>rel_set & set(top)</code></td></tr>
+<tr><td>RAGAS</td><td>fake 分数当真实 baseline</td><td>真实模式需 API key；README 已标注 fake 仅验证通断</td></tr>
+<tr><td>RAGAS</td><td>ragas import 因 vertexai 元类冲突崩</td><td>运行前 stub langchain_community.vertexai</td></tr>
+<tr><td>RAGAS</td><td>NaN 写不进 JSON</td><td>baseline 里把 NaN 清成 0 并记 nan_metrics</td></tr>
+<tr><td>调优</td><td>凭感觉调参</td><td>用 Recall@K + RAGAS 量化 A/B</td></tr>
+<tr><td>调优</td><td>只盯着模型</td><td>先把清洗/切分/重排做满（性价比最高）</td></tr>
+</table>
+
+<h2>5. 本阶段该掌握的 5 件事</h2>
+<div class="key">✅ ① Recall@K 用集合交集；② RAGAS 四指标含义；③ fake 模式跑通评估脚本（stub vertexai）；④ 调优开关集中在 config.py；⑤ 检索质量 &gt; 模型能力，调参要量化。五阶段到此全部讲完。</div>
+</body>
+</html>

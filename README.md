@@ -23,7 +23,7 @@ LLM 支持按 provider/model **按请求切换**: `app.agents.llm_router.get_llm
 - 流式问答：SSE 协议 + 多轮对话管理 + 引用溯源；Agent 模式把 graph.stream 放进 threadpool, 按节点实时推 trace 事件, 不阻塞 FastAPI 事件循环
 - 工程化：JWT 鉴权（HttpOnly cookie + Bearer 双轨）+ Docker Compose 一键部署 + GitHub Actions CI + GHCR 镜像发布 CD
 - 安全加固：KB ACL 防越权 (Agent 模式现在真的会按 `state['kb_id']` 走对应私有 kb)、CORS 白名单、登录/Chat 限流、CSP/HSTS 安全响应头
-- 性能优化：同步 CPU/IO _OFFLOAD 到线程池、BM25 惰性重建、HybridRetriever 进程内缓存、Reranker 单例
+- 性能优化：同步 CPU/IO _OFFLOAD 到线程池、BM25 惰性重建、HybridRetriever 进程内缓存、Reranker 单例、LangGraph 编译产物缓存、多路改写 query 并发检索
 - 文档管理：上传大小限制、DELETE `/documents/{doc_id}` 删除并同步清理 vector/BM25
 - 可观测性：内置 LangFuse 对接（可选，关闭时无副作用）
 - 评估体系：集成 RAGAS 自动评估（4 大指标）
@@ -93,8 +93,13 @@ CI 已拆分为两个并行 job:
 
 当前参考数据（会随测试增加变化）:
 
-- 单元测试：~172 passed (核心: chunker / reranker / agent / 路由 / chunker overlap / kb_id / LLM router)
+- 单元测试：331 passed (核心: chunker / reranker / agent / 路由 / chunker overlap / kb_id / LLM router / reviewer 回环 / BM25 并发 / 限流回收)
 - 集成测试：8 passed
+
+测试隔离说明: `tests/conftest.py` 把 DB / chroma / bm25 / uploads 全部重定向到临时目录,
+任何**单个**测试文件都能独立跑通。建表由 session 级 autouse fixture 统一完成 ——
+`create_tables()` 只在 lifespan 里调用, 而 `return TestClient(app)` 这种写法不触发
+lifespan, 若靠"别人先跑过 `with TestClient(app)`"来建表就会产生隐式顺序依赖。 passed
 
 本地跑法:
 
@@ -216,6 +221,8 @@ RAG pipeline（retriever / reranker / llm）会自动写入 trace；不启用时
 - [x] 知识库 ACL + 用户/知识库隔离（P0）
 - [x] 安全加固：CORS 白名单、登录/Chat 限流、JWT HttpOnly cookie、CSP/HSTS（P0/P2）
 - [x] 性能优化：线程池 offload、BM25 惰性重建、Retriever 进程内缓存、CrossEncoderReranker 单例缓存（P1）
+- [x] 性能优化：LangGraph 编译产物缓存、多路改写 query 并发检索（P1）
+- [x] 上传目录配置化：`UPLOAD_DIR` 改为读 `settings.file_storage_dir`，不再硬编码 `backend/data/uploads`（此前该硬编码使测试隔离失效，每跑一次测试就往开发目录丢一批孤儿文件；也挡住了 MinIO Roadmap）
 - [x] 用户表 SQLAlchemy 化（SQLite，可切换 PostgreSQL）（P2-12）
 - [x] 文档删除接口 + vector/BM25 同步清理（P2-13）
 - [x] Chunker 主打包路径的 overlap 真的生效（P2）

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SSE 是什么 · 对着代码逐行讲</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --border:#30363d;
+    --text:#c9d1d9; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --red:#f85149; --purple:#bc8cff; }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.75;font-size:15.5px;}
+  .wrap{max-width:1120px;margin:0 auto;padding:30px 24px 70px;}
+  h1{font-size:27px;margin:0 0 4px;color:#fff;}
+  h2{font-size:21px;margin:36px 0 12px;color:#fff;border-left:4px solid var(--accent);padding-left:12px;}
+  h3{font-size:16.5px;margin:24px 0 6px;color:var(--accent);}
+  h4{font-size:14.5px;margin:18px 0 6px;color:var(--green);}
+  p{margin:9px 0;}
+  .sub{color:var(--muted);margin-bottom:8px;}
+  code{background:#0d1117;border:1px solid var(--border);border-radius:4px;
+    padding:1px 6px;font-family:Consolas,monospace;font-size:13px;color:#e3b341;}
+  pre{background:#0d1117;border:1px solid var(--border);border-radius:8px;
+    padding:13px 16px;overflow:auto;font-size:12.5px;line-height:1.55;}
+  pre code{background:none;border:none;padding:0;color:#c9d1d9;}
+  .metaphor{background:var(--panel2);border:1px solid var(--border);border-left:4px solid var(--amber);
+    border-radius:8px;padding:14px 18px;margin:14px 0;}
+  .metaphor .tag{display:inline-block;background:var(--amber);color:#0d1117;
+    font-size:11px;padding:1px 8px;border-radius:5px;margin-right:8px;font-weight:700;}
+  .seg{background:var(--panel);border:1px solid var(--border);border-radius:10px;margin:18px 0;overflow:hidden;}
+  .seg .cap{background:var(--panel2);padding:9px 16px;font-size:13.5px;color:var(--muted);
+    border-bottom:1px solid var(--border);font-family:Consolas,monospace;}
+  .seg .cap .ln{color:var(--green);font-weight:700;margin-right:6px;}
+  .seg .body{padding:10px 18px 16px;}
+  .note{background:var(--panel2);border:1px dashed var(--border);border-radius:8px;padding:10px 14px;margin:10px 0;font-size:13.5px;color:var(--muted);}
+  .takeaway{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--green);
+    border-radius:8px;padding:14px 18px;margin:18px 0;}
+  .takeaway b{color:var(--green);}
+  ul{margin:8px 0 8px 4px;padding-left:22px;} li{margin:5px 0;}
+  .mut{color:var(--muted);}
+  svg{display:block;max-width:100%;height:auto;margin:10px auto;}
+  .legend{font-size:12px;color:var(--muted);text-align:center;margin-top:4px;}
+  footer{margin-top:50px;color:var(--muted);font-size:12px;border-top:1px solid var(--border);padding-top:14px;}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:10px 0;}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top;}
+  th{color:var(--muted);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>SSE 是什么 · 对着代码逐行讲</h1>
+<p class="sub">从"普通 HTTP vs 流式"讲起，再逐行拆 chat.py 的 SSE 实现</p>
+
+<!-- ============ 第一问：流式是什么 ============ -->
+<h2>一、先懂"流式输出"是什么——一个对比</h2>
+
+<div class="metaphor">
+<span class="tag">生活类比</span>
+<b>非流式（传统 HTTP）</b>：你点一份大餐，后厨把所有菜做完一次性端给你。你干等 30 秒，然后突然一桌子菜全来了。
+<br><br>
+<b>流式（SSE）</b>：后厨做一道就端一道上来。你点完菜 2 秒先来个凉菜，再 5 秒来个汤，再 10 秒来个主菜。你能<b>边吃边等</b>，不用干等。
+</div>
+
+<h3>放到 AI 问答场景</h3>
+<table>
+<tr><th></th><th>非流式（普通 POST）</th><th>流式（SSE）</th></tr>
+<tr><td><b>用户体验</b></td><td>提问后干等 10 秒，答案一下子全弹出来</td><td>提问后 1 秒就开始看到字一个个蹦出来，像 ChatGPT 那样</td></tr>
+<tr><td><b>首字延迟</b></td><td>10 秒（要等整段生成完）</td><td>1 秒（生成第一个字就推过来）</td></tr>
+<tr><td><b>HTTP 响应</b></td><td>一次性返回完整 JSON</td><td>持续推一条条事件，到结束才关连接</td></tr>
+<tr><td><b>对应项目接口</b></td><td><code>POST /chat</code>（第 62 行）</td><td><code>POST /chat/stream</code>（第 94 行）</td></tr>
+</table>
+
+<div class="note">
+<b>关键认知</b>：流式不是"返回更快"，是"返回更<b>早</b>"。总耗时可能差不多，但用户<b>看到第一个字</b>的时间从 10 秒变 1 秒——体感天差地别。这就是为什么 ChatGPT 那种"打字机效果"体验好。
+</div>
+
+<!-- ============ 第二问：SSE 是什么 ============ -->
+<h2>二、SSE 到底是什么——3 句话</h2>
+
+<div class="metaphor">
+<span class="tag">SSE 定义</span>
+<ol style="margin:0;">
+<li><b>SSE = Server-Sent Events</b>，服务器推送事件。是 HTML5 标准里规定的一种<b>HTTP 长连接</b>协议。</li>
+<li><b>本质就是普通的 HTTP 响应</b>，但服务器不一次性发完就关，而是<b>持续发一条条数据</b>，直到发完才关连接。</li>
+<li><b>每条数据格式固定</b>：<code>data: 内容\n\n</code>——以 <code>data: </code> 开头，以 <code>\n\n</code>（两个换行）结尾。</li>
+</ol>
+</div>
+
+<h3>SSE 数据长什么样（必背格式）</h3>
+<pre><code>data: {"type":"trace","data":{"role":"planner"}}<b>\n\n</b>
+data: {"type":"token","data":{"text":"根据"}}<b>\n\n</b>
+data: {"type":"token","data":{"text":"知识库"}}<b>\n\n</b>
+data: {"type":"done"}<b>\n\n</b></code></pre>
+
+<p>就这么简单——<b>每条消息 = <code>data: </code> + JSON 字符串 + 两个换行符</b>。浏览器收到 <code>\n\n</code> 就认为这是一条完整事件，触发 <code>onmessage</code> 回调。</p>
+
+<div class="note">
+<b>SSE vs WebSocket</b>：WebSocket 是双向（客户端也能发消息给服务器），SSE 是<b>单向</b>（只有服务器往客户端推）。AI 问答场景下用户只需要"听"答案，SSE 够用且更简单——用普通 HTTP 协议、浏览器原生 <code>EventSource</code> 自动重连。
+</div>
+
+<!-- ============ 第三问：对着代码讲 ============ -->
+<h2>三、对着代码逐行讲（chat.py 第 94–207 行）</h2>
+
+<div class="seg">
+  <div class="cap"><span class="ln">94</span> @router.post("/stream", summary="SSE 流式问答")</div>
+  <div class="body">
+    <p>这一行声明"这个接口的 URL 是 <code>/stream</code>"。注意用的是 <code>POST</code>——SSE 可以用 POST（带请求体），也可以用 GET。<code>@router.post</code> 是 FastAPI 的装饰器，注册路由。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">95</span> async def chat_stream(req: ChatRequest, request: Request, user: str = Depends(get_current_user)):</div>
+  <div class="body">
+    <ul>
+      <li><b><code>async def</code></b>：必须是 async 函数。因为里面要用 <code>yield</code> 吐数据，且要 <code>await</code> 异步操作</li>
+      <li><b><code>req: ChatRequest</code></b>：FastAPI 自动把 POST 请求体反序列化成 ChatRequest 对象（含 question / kb_id / mode 等）</li>
+      <li><b><code>user = Depends(get_current_user)</code></b>：依赖注入——FastAPI 自动从 JWT 里解出当前用户。鉴权失败就抛 401</li>
+    </ul>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">96-98</span> _check_chat_quota_or_429(user, request) · ensure_kb_for_read(req.kb_id, user)</div>
+  <div class="body">
+    <ul>
+      <li><b>96 行</b>：限流检查。超频就抛 429（Too Many Requests），不进流</li>
+      <li><b>98 行</b>：ACL 检查。能不能读这个知识库？私有库必须是 owner，否则抛 403</li>
+      <li><b>为什么在流开始前做</b>：注释写"避免生成到一半才抛 403"——不能让用户等了 5 秒生成到一半突然报错</li>
+    </ul>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">99</span> async def event_gen():</div>
+  <div class="body">
+    <p><b>这是 SSE 的核心</b>——一个<b>异步生成器</b>。</p>
+    <ul>
+      <li>它不 <code>return</code> 值，而是用 <code>yield</code> 一条条吐数据</li>
+      <li>每次 <code>yield "data: ...\n\n"</code> 就是往 HTTP 响应里推一条 SSE 事件</li>
+      <li>FastAPI 会反复调用它的 <code>__anext__()</code> 拿下一个 yield，直到它 <code>return</code>（结束）</li>
+    </ul>
+    <div class="note">
+    <b>类比</b>：普通函数像取快递——一次给你整个包裹。<br>
+    生成器像拧水龙头——你打开一次它出一点水，再拧再出一点，直到关上。SSE 用生成器是因为要"边生成边推"，不能等全部生成完。
+    </div>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">102</span> if req.mode == "agent":</div>
+  <div class="body">
+    <p>分两个分支：</p>
+    <ul>
+      <li><b><code>mode == "agent"</code></b>：走 LangGraph 多节点流程（Planner→Retriever→Coder→Reviewer），推 trace 事件</li>
+      <li><b>否则</b>：走普通 RAG 流程（检索→LLM 生成），推 source + token 事件</li>
+    </ul>
+    <p>两个分支最后都 yield <code>done</code> 事件收尾。</p>
+  </div>
+</div>
+
+<!-- agent 分支关键 yield -->
+<div class="seg">
+  <div class="cap"><span class="ln">152-158</span> while True: kind, payload = await asyncio.to_thread(q.get) · yield "data: ..."</div>
+  <div class="body">
+<pre><code>while True:
+    kind, payload = await asyncio.to_thread(q.get)   # ① 从队列取一条
+    if kind == "trace":
+        for step in payload:
+            yield "data: " + json.dumps(             # ② 推 SSE 事件给前端
+                {"type": "trace", "data": step}, ensure_ascii=False
+            ) + "\n\n"                                # ③ 必须两个换行结尾</code></pre>
+    <ul>
+      <li><b>① <code>await asyncio.to_thread(q.get)</code></b>：从队列异步取一条消息。队列里装的是 <code>("trace", [...])</code> / <code>("done", final)</code> / <code>("error", e)</code> 元组</li>
+      <li><b>② <code>yield "data: " + json + "\n\n"</code></b>：<u>这就是 SSE 事件的标准格式</u>。yield 出去后，FastAPI 把它塞进 HTTP 响应体推给浏览器</li>
+      <li><b>③ <code>\n\n</code></b>：SSE 协议规定每条事件必须以两个换行结尾，浏览器才认这是一条完整事件</li>
+    </ul>
+    <div class="note">
+    <b>关键</b>：这个 while 循环每跑一次就 yield 一次，浏览器就收到一条 trace 事件。Agent 跑完 Planner 节点 → 推一条 trace；跑完 Retriever → 再推一条。这就是"分步反馈"——用户能实时看到 Agent 在干什么。
+    </div>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">159-165</span> elif kind == "error": · yield error 事件</div>
+  <div class="body">
+<pre><code>elif kind == "error":
+    err = payload
+    logger.exception("agent stream error: " + str(err))
+    yield "data: " + json.dumps(
+        {"type": "error", "data": {"msg": str(err)}}, ensure_ascii=False
+    ) + "\n\n"
+    return</code></pre>
+    <p>子线程出错时，把错误也用 SSE 事件推给前端（让前端能显示"出错了"），然后 <code>return</code> 结束生成器（关连接）。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">166-168</span> elif kind == "done": final_text = payload or "" · break</div>
+  <div class="body">
+<pre><code>elif kind == "done":
+    final_text = payload or ""
+    break</code></pre>
+    <p>子线程把整图跑完后会 <code>q.put(("done", last_final))</code>。主线程收到就跳出 while 循环，准备收尾。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">171-176</span> 收尾：推 final 答案 + done 信号</div>
+  <div class="body">
+<pre><code>if final_text:
+    yield "data: " + json.dumps(
+        {"type": "token", "data": {"text": final_text}}, ensure_ascii=False
+    ) + "\n\n"                                       # ① 推最终答案
+yield "data: {\"type\":\"done\"}\n\n"                 # ② 推结束信号
+return                                               # ③ 关连接</code></pre>
+    <ul>
+      <li><b>①</b>：把最终答案用一个 <code>token</code> 事件推一次（和 RAG 分支协议一致）</li>
+      <li><b>②</b>：<code>done</code> 事件告诉前端"流结束了，可以关 EventSource 了"</li>
+      <li><b>③</b>：生成器 return，HTTP 响应正式关闭</li>
+    </ul>
+  </div>
+</div>
+
+<!-- RAG 分支 -->
+<h3>RAG 分支（非 agent 模式，第 178–202 行）</h3>
+<div class="seg">
+  <div class="cap"><span class="ln">178-191</span> 推 source 事件</div>
+  <div class="body">
+<pre><code>reranked = (await retrieve_and_rerank(...))[: req.top_k]   # ① 检索重排
+for c in reranked:
+    payload = {
+        "type": "source",                                  # ② 每个检索片段一个事件
+        "data": {"chunk_id": ..., "content": ..., "score": ...},
+    }
+    yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"</code></pre>
+    <p>检索到几条文档，就推几个 <code>source</code> 事件。前端可以显示"参考来源"面板。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">197-201</span> LLM 流式生成 token · 逐字推</div>
+  <div class="body">
+<pre><code>async for token in sync_iter_to_async(get_llm().stream(prompt)):
+    #                                    ^^^^^^^^^^^ LLM 边生成边吐 token
+    text = getattr(token, "content", token) if token else ""
+    if text:
+        yield "data: " + json.dumps({"type": "token", "data": {"text": text}}, ...) + "\n\n"</code></pre>
+    <ul>
+      <li><b><code>get_llm().stream(prompt)</code></b>：让 LLM <b>流式</b>生成——不是等整段答案出来，而是<b>生成一个字就吐一个字</b></li>
+      <li><b><code>sync_iter_to_async</code></b>：LLM SDK 是同步的，这个函数把它包成异步迭代器（前面讲过的线程桥接）</li>
+      <li><b>每吐一个 token 就 <code>yield</code> 一次</b>：所以前端看到的就是"打字机效果"——答案一个个字蹦出来</li>
+    </ul>
+    <div class="note">
+    <b>这里有两层"流"</b>：① LLM 自己流式生成 token；② 服务端把每个 token 用 SSE 推给前端。两层叠加才有 ChatGPT 那种体验。
+    </div>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap"><span class="ln">202</span> yield "data: {\"type\":\"done\"}\n\n"</div>
+  <div class="body">
+    <p>最后推一个 <code>done</code> 事件，告诉前端流结束了。</p>
+  </div>
+</div>
+
+<!-- 最后一行 -->
+<div class="seg">
+  <div class="cap"><span class="ln">207</span> return StreamingResponse(event_gen(), media_type="text/event-stream")</div>
+  <div class="body">
+    <p><b>这是把生成器变成 HTTP 响应的关键一行</b>：</p>
+    <ul>
+      <li><b><code>StreamingResponse</code></b>：FastAPI 的类，专门用于流式响应。它接收一个生成器，持续把生成器 yield 的内容写进 HTTP 响应体</li>
+      <li><b><code>event_gen()</code></b>：传入生成器对象（注意带 <code>()</code> 是调用生成器函数得到生成器对象）</li>
+      <li><b><code>media_type="text/event-stream"</code></b>：<u>关键</u>——这是 SSE 的 MIME 类型。浏览器看到这个 Content-Type 才知道要用 EventSource 协议解析</li>
+    </ul>
+    <div class="note">
+    <b>整个流程</b>：FastAPI 调 <code>event_gen()</code> 得到生成器 → 反复 <code>await gen.__anext__()</code> → 每次拿到一个 <code>"data: ...\n\n"</code> 字符串 → 写进 HTTP 响应体推给浏览器 → 生成器 return 时关连接。
+    </div>
+  </div>
+</div>
+
+<!-- ============ 事件类型 ============ -->
+<h2>四、这个接口推的 5 种事件类型</h2>
+
+<table>
+<tr><th>type</th><th>何时推</th><th>data 内容</th><th>前端怎么用</th></tr>
+<tr><td><code>source</code></td><td>RAG 检索完每条文档</td><td>chunk_id/content/score</td><td>显示"参考来源"列表</td></tr>
+<tr><td><code>trace</code></td><td>Agent 每跑完一个节点</td><td>role+content（planner 决策等）</td><td>显示"思考过程"面板</td></tr>
+<tr><td><code>token</code></td><td>LLM 每生成一个字</td><td>text（一段文字）</td><td>拼到回答框（打字机效果）</td></tr>
+<tr><td><code>done</code></td><td>流结束</td><td>空</td><td>关连接、显示完成</td></tr>
+<tr><td><code>error</code></td><td>任意步骤出错</td><td>msg 错误信息</td><td>显示错误、关连接</td></tr>
+</table>
+
+<!-- ============ 前端怎么收 ============ -->
+<h2>五、前端怎么收 SSE（项目外的常识，面试会问）</h2>
+<pre><code>// 浏览器原生 API，不用装库
+const es = new EventSource("/chat/stream");  // 建连接
+es.onmessage = (e) =&gt; {
+    const data = JSON.parse(e.data);          // e.data 就是 "data: " 后面的内容
+    if (data.type === "trace") {
+        showTrace(data.data);                 // 显示思考过程
+    } else if (data.type === "token") {
+        appendAnswer(data.data.text);         // 拼到回答框
+    } else if (data.type === "done") {
+        es.close();                           // 关连接
+    }
+};</code></pre>
+<p class="mut">浏览器收到每条 <code>data: ...\n\n</code> 就触发一次 <code>onmessage</code>。<code>e.data</code> 是 <code>data: </code> 后面的字符串（不含 <code>data: </code> 前缀和 <code>\n\n</code>）。</p>
+
+<div class="note">
+<b>注意</b>：项目用的是 POST + 请求体，原生 EventSource 只支持 GET。所以前端可能用 <code>fetch</code> + <code>ReadableStream</code> 自己解析 SSE 格式，或者用 <code>@microsoft/fetch-event-source</code> 库支持 POST。这是面试可能追问的点。
+</div>
+
+<!-- ============ 时序图 ============ -->
+<h2>六、一次 SSE 问答的时序（必背）</h2>
+<svg viewBox="0 0 680 360" xmlns="http://www.w3.org/2000/svg" font-family="monospace">
+  <defs><marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#3fb950"/></marker></defs>
+  <g font-size="11" fill="#c9d1d9">
+    <text x="10" y="20" fill="#58a6ff" font-size="13">前端</text>
+    <text x="340" y="20" fill="#3fb950" font-size="13">后端 (chat_stream)</text>
+    <text x="600" y="20" fill="#bc8cff" font-size="13">LLM/图</text>
+    <line x1="50" y1="25" x2="50" y2="340" stroke="#58a6ff" stroke-width="1.5"/>
+    <line x1="380" y1="25" x2="380" y2="340" stroke="#3fb950" stroke-width="1.5"/>
+    <line x1="630" y1="25" x2="630" y2="340" stroke="#bc8cff" stroke-width="1.5"/>
+  </g>
+  <g font-size="10" fill="#c9d1d9">
+    <path d="M50,45 L378,45" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ar)"/>
+    <text x="60" y="40">POST /chat/stream {question}</text>
+
+    <path d="M380,75 L628,75" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ar)"/>
+    <text x="390" y="70">启动子线程跑 graph.stream()</text>
+
+    <path d="M630,105 L382,105" stroke="#bc8cff" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+    <text x="245" y="100">Planner 跑完, yield trace</text>
+
+    <path d="M380,135 L52,135" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ar)"/>
+    <text x="70" y="130">data: {"type":"trace","planner..."}</text>
+
+    <path d="M630,165 L382,165" stroke="#bc8cff" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+    <text x="255" y="160">Retriever 跑完</text>
+
+    <path d="M380,195 L52,195" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ar)"/>
+    <text x="70" y="190">data: {"type":"trace","retriever..."}</text>
+
+    <path d="M630,225 L382,225" stroke="#bc8cff" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+    <text x="290" y="220">Coder+Reviewer 跑完</text>
+
+    <path d="M380,255 L52,255" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ar)"/>
+    <text x="80" y="250">data: {"type":"token","text":"根据..."}</text>
+
+    <path d="M380,305 L52,305" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ar)"/>
+    <text x="120" y="300">data: {"type":"done"}</text>
+    <text x="120" y="318" fill="#8b949e" font-size="10">连接关闭</text>
+  </g>
+</svg>
+<p class="legend">图 · 一次 SSE 流式问答的时序（前端 ↔ 后端 ↔ LLM/图）</p>
+
+<!-- ============ 记忆点 ============ -->
+<h2>七、必背 6 点</h2>
+<div class="takeaway">
+<ol>
+  <li><b>SSE = Server-Sent Events</b>，HTML5 标准的 HTTP 长连接，服务器持续推事件</li>
+  <li><b>事件格式</b>：<code>data: JSON字符串\n\n</code>——<code>data: </code> 开头，<code>\n\n</code> 结尾</li>
+  <li><b>流式 vs 非流式</b>：不是"更快"，是"更早"——首字延迟从 10 秒变 1 秒</li>
+  <li><b>核心机制</b>：异步生成器 <code>event_gen</code> 用 <code>yield</code> 一条条吐，<code>StreamingResponse(media_type="text/event-stream")</code> 把它包成 HTTP 响应</li>
+  <li><b>两层流</b>：① LLM 自己流式生成 token；② 服务端用 SSE 把每个 token 推给前端</li>
+  <li><b>5 种事件</b>：source（检索片段）/ trace（Agent 步骤）/ token（文字）/ done（结束）/ error（错误）</li>
+</ol>
+</div>
+
+<p class="mut" style="margin-top:14px">面试话术："SSE 是 HTML5 标准的服务器推送协议，本质是 HTTP 长连接持续推 <code>data: ...\n\n</code> 格式的事件。我在 chat.py 里用异步生成器 + <code>StreamingResponse(media_type=text/event-stream)</code> 实现，yield 一次就是推一条事件。有两层流：LLM 流式生成 token + 服务端 SSE 推 token。事件类型有 source/trace/token/done/error，前端按 type 分发处理。"</p>
+
+<footer>SSE 是什么 · 对着 chat.py 真实代码逐行讲 · 零基础版</footer>
+
+</div>
+</body>
+</html>

@@ -18,7 +18,9 @@ import hashlib
 import re
 from typing import Callable, Dict, List, Optional
 
-# 中文/英文/数字 token, 与 bm25_store 的 _tokenize 保持一致口径.
+# 关键词抽取用的分词口径: 中文按连续汉字切、英文要求以字母开头、纯数字单独成 token.
+# 与 bm25_store._tokenize 用途不同 (这里是关键词抽取, 那里是检索分词), 口径不强行统一:
+# bm25 用 [a-z0-9]+ 把字母数字混切, 这里拆开以便关键词排序与停用词过滤.
 _TOKEN_RE = re.compile(r"[一-龥]+|[a-zA-Z][a-zA-Z0-9]*|[0-9]+")
 _STOPWORDS = set(
     "的 了 和 是 在 我 有 也 就 不 人 都 一 一个 上 也 很 到 说 要 去 你 会 着 没有 看 "

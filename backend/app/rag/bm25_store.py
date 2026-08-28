@@ -57,17 +57,24 @@ class BM25Store:
         return removed
 
     def query(self, text: str, top_k: int = 20) -> List[dict]:
-        if not self.docs:
+        # 用局部快照而不是反复读 self.docs: delete() 是 self.docs = kept (重新绑定),
+        # 快照仍指向索引建立时那个 list, 长度与 _bm25 的语料一致.
+        # 旧实现直接用 self.docs[idx], 与 delete 并发时 docs 已被截短, 而 scores
+        # 还是旧长度 -> IndexError (上传/删除与查询并发时的偶发 500).
+        docs = self.docs
+        if not docs:
             return []
         self._ensure_index()
         if not self._bm25:
             return []
         tokens = _tokenize(text)
         scores = self._bm25.get_scores(tokens)
-        ranked = sorted(enumerate(scores), key=lambda x: x[1], reverse=True)[:top_k]
+        # add() 是原地 append, 会让快照变长; 这里按两者较小值收敛, 保证 idx 合法.
+        n = min(len(scores), len(docs))
+        ranked = sorted(enumerate(scores[:n]), key=lambda x: x[1], reverse=True)[:top_k]
         out = []
         for idx, score in ranked:
-            d = self.docs[idx]
+            d = docs[idx]
             out.append({
                 "id": d["id"],
                 "document": d["text"],
@@ -120,7 +127,28 @@ class BM25Store:
     def load(self):
         if not self.persist_path or not Path(self.persist_path).exists():
             return
-        with open(self.persist_path, "rb") as f:
-            data = pickle.load(f)
-        self.docs = data["docs"]
+        try:
+            with open(self.persist_path, "rb") as f:
+                data = pickle.load(f)
+            self.docs = data["docs"]
+        except Exception as e:  # noqa: BLE001
+            # 旧实现没有 try, 异常一路抛到 HybridRetriever.__init__ 里的
+            # `except Exception: pass` 被静默吞掉: 索引文件明明存在却查不到东西,
+            # 而且下次 _maybe_persist() 会用空 docs 覆盖它 -> 数据永久丢失.
+            # 这里改成明确报错 + 隔离损坏文件, 保留事后恢复的可能.
+            logger.error(f"BM25 load failed ({self.persist_path}), starting empty: {e}")
+            self.docs = []
+            self._quarantine_corrupt_file()
         self._dirty = True  # 启动后第一次 query 触发重建
+
+    def _quarantine_corrupt_file(self) -> None:
+        """把无法解析的持久化文件改名旁路, 避免被空数据覆盖."""
+        if not self.persist_path:
+            return
+        try:
+            src = Path(self.persist_path)
+            backup = src.with_name(src.name + ".corrupt")
+            src.replace(backup)
+            logger.error(f"BM25 已隔离损坏文件 -> {backup}")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"BM25 隔离损坏文件失败 (原文件仍保留): {e}")

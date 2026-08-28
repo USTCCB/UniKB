@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from pathlib import Path
 from typing import Dict, List
 
 from app.core.config import settings
@@ -83,7 +84,10 @@ class HybridRetriever:
             self.vector_store = NumpyVectorStore(collection_name=f"kb_{kb_id}")
         else:
             self.vector_store = ChromaStore(collection_name=f"kb_{kb_id}")
-        self.bm25_store = BM25Store(persist_path=f"./data/bm25_{kb_id}.pkl")
+        # persist 目录来自 settings (默认锚定到 backend/data/), 不写死相对路径 --
+        # 相对路径会随进程 CWD 漂移, 测试隔离也方便直接覆盖该配置.
+        bm25_path = Path(settings.bm25_persist_dir) / f"bm25_{kb_id}.pkl"
+        self.bm25_store = BM25Store(persist_path=str(bm25_path))
         # 启动时尝试恢复 BM25
         try:
             self.bm25_store.load()
@@ -136,26 +140,27 @@ class HybridRetriever:
                 self.bm25_store.delete(ids_to_delete)
         return len(ids_to_delete)
 
-    def _sibling_chunks(self, doc_id: str, exclude_ids: set) -> List[dict]:
-        """从 BM25 内存 docs 取同 doc_id 的兄弟 chunk (排除已召回的).
+    def _group_by_doc_id(self, wanted: set) -> Dict[str, List[dict]]:
+        """一次遍历把 BM25 docs 按 doc_id 分组, 只保留 wanted 里的文档.
 
-        BM25Store.docs 始终持有 {id, text, metadata}, 真实/ Fake 实现通用.
-        返回带 rrf_score 占位 None 的 dict, 由调用方决定排序权重.
+        原实现对每个父 chunk 单独全量扫描 self.bm25_store.docs, 复杂度
+        O(max_docs x N); 这里改成单次 O(N) 扫描建索引, 大库下省掉几倍遍历.
+        BM25Store.docs 始终持有 {id, text, metadata}, 真实 / Fake 实现通用.
         """
-        out = []
+        groups: Dict[str, List[dict]] = {doc_id: [] for doc_id in wanted}
         for d in self.bm25_store.docs:
             md = d.get("metadata", {}) or {}
-            if md.get("doc_id") != doc_id:
+            doc_id = md.get("doc_id")
+            bucket = groups.get(doc_id)
+            if bucket is None:
                 continue
-            if d["id"] in exclude_ids:
-                continue
-            out.append({
+            bucket.append({
                 "id": d["id"],
                 "document": d.get("text", ""),
                 "metadata": md,
                 "rrf_score": None,  # 占位, 后续按父 chunk 分数继承
             })
-        return out
+        return groups
 
     def expand_parent_recall(
         self,
@@ -178,16 +183,31 @@ class HybridRetriever:
         recalled_ids = {c["id"] for c in fused}
         expanded: List[dict] = list(fused)
         seen: set = set(recalled_ids)
+
+        # 先收集要连坐的 doc_id, 再一次扫描建分组 (O(N) 而非 O(max_docs x N)).
+        targets: List[tuple[str, float]] = []
         for parent in fused[:max_docs]:
             doc_id = (parent.get("metadata", {}) or {}).get("doc_id")
             if not doc_id:
                 continue
-            parent_score = parent.get("rrf_score", 0.0) or 0.0
-            sibs = self._sibling_chunks(doc_id, seen)
-            for s in sibs[:max_extra_per_doc]:
+            targets.append((doc_id, parent.get("rrf_score", 0.0) or 0.0))
+        if not targets:
+            return expanded
+
+        groups = self._group_by_doc_id({doc_id for doc_id, _ in targets})
+        for doc_id, parent_score in targets:
+            # max_extra_per_doc 计的是"实际补进来的新 chunk 数", 已召回的要跳过
+            # 且不占额度 -- 先截断再过滤会让额度被已召回的 chunk 白白吃掉.
+            added = 0
+            for s in groups.get(doc_id, []):
+                if added >= max_extra_per_doc:
+                    break
+                if s["id"] in seen:
+                    continue
                 s["rrf_score"] = parent_score * 0.99  # 紧随父 chunk 之后
                 expanded.append(s)
                 seen.add(s["id"])
+                added += 1
         return expanded
 
     def retrieve(self, query: str, top_k: int | None = None) -> List[dict]:

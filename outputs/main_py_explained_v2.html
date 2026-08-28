@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>main.py 零基础详解 · 用生活类比讲透</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --border:#30363d;
+    --text:#c9d1d9; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --red:#f85149; --purple:#bc8cff; }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.75;font-size:15.5px;}
+  .wrap{max-width:1080px;margin:0 auto;padding:30px 24px 70px;}
+  h1{font-size:27px;margin:0 0 4px;color:#fff;}
+  h2{font-size:21px;margin:36px 0 12px;color:#fff;border-left:4px solid var(--accent);padding-left:12px;}
+  h3{font-size:16.5px;margin:24px 0 6px;color:var(--accent);}
+  p{margin:9px 0;}
+  .sub{color:var(--muted);margin-bottom:8px;}
+  code{background:#0d1117;border:1px solid var(--border);border-radius:4px;
+    padding:1px 6px;font-family:Consolas,monospace;font-size:13px;color:#e3b341;}
+  pre{background:#0d1117;border:1px solid var(--border);border-radius:8px;
+    padding:14px 16px;overflow:auto;font-size:13px;line-height:1.55;}
+  pre code{background:none;border:none;padding:0;color:#c9d1d9;}
+  .metaphor{background:var(--panel2);border:1px solid var(--border);border-left:4px solid var(--amber);
+    border-radius:8px;padding:14px 18px;margin:14px 0;}
+  .metaphor .tag{display:inline-block;background:var(--amber);color:#0d1117;
+    font-size:11px;padding:1px 8px;border-radius:5px;margin-right:8px;font-weight:700;}
+  .seg{background:var(--panel);border:1px solid var(--border);border-radius:10px;margin:18px 0;overflow:hidden;}
+  .seg .cap{background:var(--panel2);padding:9px 16px;font-size:13px;color:var(--muted);
+    border-bottom:1px solid var(--border);font-family:Consolas,monospace;}
+  .seg .body{padding:10px 18px 16px;}
+  .why{color:var(--green);font-weight:600;}
+  .symbol{color:var(--purple);font-weight:600;}
+  .note{background:var(--panel2);border:1px dashed var(--border);border-radius:8px;padding:10px 14px;margin:10px 0;font-size:13.5px;}
+  .takeaway{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--green);
+    border-radius:8px;padding:14px 18px;margin:18px 0;}
+  .takeaway b{color:var(--green);}
+  ul{margin:8px 0 8px 4px;padding-left:22px;} li{margin:6px 0;}
+  .mut{color:var(--muted);}
+  svg{display:block;max-width:100%;height:auto;margin:10px auto;}
+  .legend{font-size:12px;color:var(--muted);text-align:center;margin-top:4px;}
+  footer{margin-top:50px;color:var(--muted);font-size:12px;border-top:1px solid var(--border);padding-top:14px;}
+  .arrow{color:var(--green);font-weight:700;}
+  .bad{color:var(--red);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>main.py 零基础详解</h1>
+<p class="sub">用生活类比讲透 —— 把每个符号、每行代码都拆到底，假设你只会 Python 基础语法</p>
+
+<!-- ============ 大白话总览 ============ -->
+<div class="metaphor">
+  <span class="tag">类比</span>
+  把这个文件想象成 <b>开一家餐厅的"筹备清单"</b>：
+  <ul>
+    <li><b>FastAPI()</b> = 你开了一家新餐厅（注册了营业执照）</li>
+    <li><b>lifespan</b> = 开门前要做的事：检查煤气安全、把桌子摆好；关门时记一笔账</li>
+    <li><b>中间件</b> = 门口的保安 + 服务员：<u>客人进来和出去都要过他们</u>，查身份、加餐具</li>
+    <li><b>include_router</b> = 招了 5 个部门经理（登录部、上传部、问答部、历史部、健康部），他们各管一摊</li>
+    <li><b>if __name__ == "__main__"</b> = "如果是我亲自开门营业，就启动服务员 uvicorn 接客"</li>
+  </ul>
+  <span class="mut">真正的"做菜"（业务逻辑）不在本文件，在 <code>api/</code> 那 5 个部门里。本文件只负责"搭台子"。</span>
+</div>
+
+<div class="takeaway">
+<b>一句话总结</b>：main.py 是<b>装配车间</b>，不写业务。它做的事只有三件——<br>
+① 启动前检查安全 + 建数据库表；② 挂两层"过滤器"（中间件）；③ 把 5 个部门的接口拧到主程序上。
+</div>
+
+<!-- ============ 逐段拆解 ============ -->
+<h2>一、第一段：开头那些 import（第 1–16 行）</h2>
+
+<pre><code>"""FastAPI application entry."""               # ① 这是一个文档字符串，说明这个文件是干嘛的
+from __future__ import annotations               # ② 让类型注解写得更自由(可省，不用纠结)
+from contextlib import asynccontextmanager       # ③ 待会儿要用的工具：把一个 async 函数变成"开关"
+from fastapi import FastAPI, Request             # ④ 从 fastapi 借来"开餐厅"的核心类
+from fastapi.middleware.cors import CORSMiddleware    # ⑤ 借一个跨域处理中间件
+from fastapi.responses import Response
+from app import __version__                      # ⑥ 取版本号(在 __init__.py 里写着 "0.1.0")
+from app.api import auth, chat, documents, health, history   # ⑦ 招 5 个部门经理
+from app.core.config import get_settings         # ⑧ 读配置(从环境变量)
+from app.core.logging import logger              # ⑨ 取日志器
+from app.core.security import InsecureJWTConfigError, validate_production_security
+                                                 # ⑩ 安全检查工具
+from app.db import create_tables                 # ⑪ 建数据库表的函数</code></pre>
+
+<div class="note">
+<b>看不懂怎么办</b>：import 就是"借工具"。你不用记每个工具干嘛，只要知道——<br>
+<u>这些工具待会儿都会用上</u>，先往下读看到用法就明白了。<code>from __future__ import annotations</code> 这种纯辅助行，直接跳过。
+</div>
+
+<h2>二、第二段：<code>_parse_cors_origins()</code>（第 18–31 行）</h2>
+
+<div class="metaphor">
+  <span class="tag">先理解 CORS 是什么</span>
+  浏览器有个安全规则：跑在 <code>localhost:3000</code> 的网页，默认<b>不能</b>随便调 <code>localhost:8000</code> 的接口（怕你随便调陌生网站）。
+  要允许的话，服务端必须在响应里说一句"我允许来自 localhost:3000 的访问"——这就是 <b>CORS</b>。<br>
+  本函数就是：把配置里写的"允许哪些网站"字符串，变成一个 Python 列表。
+</div>
+
+<pre><code>def _parse_cors_origins(raw: str) -> list[str]:
+    s = (raw or "").strip()              # 取字符串，去掉首尾空格；raw 是 None 就当空串
+    if not s:                            # 如果是空串
+        return []                        # 返回空列表 = 不允许任何网站跨域
+
+    if s.startswith("["):                # 如果以"["开头 → 用户写的是 JSON 数组格式
+        try:
+            import json as _json
+            parsed = _json.loads(s)                  # 解析 JSON
+            if isinstance(parsed, list):            # 解析出来真的是列表
+                return [str(x).strip() for x in parsed if str(x).strip()]
+                                                     # 把每个元素转成字符串，去空格，去空
+        except Exception:
+            return []                                # 解析失败 → 返回空(最安全)
+
+    return [x.strip() for x in s.split(",") if x.strip()]
+    # 否则按逗号切分: "a,b" → ["a", "b"]</code></pre>
+
+<p class="mut">总结：这个函数就是把配置字符串变成域名列表，并且<b>任何错误都兜底返回空列表</b>（宁可不允许也不乱放）。这种"出错就给最安全答案"的写法叫<u>防御式编程</u>。</p>
+
+<h2>三、第三段：<code>lifespan()</code> —— 开门/关门时做什么（第 34–50 行）</h2>
+
+<div class="metaphor">
+  <span class="tag">类比</span>
+  餐厅开门营业前，要先做 3 件事：检查煤气安全 → 摆好桌子 → 打日志说"开张了"；晚上关门时再打一句"打烊了"。<br>
+  <code>lifespan</code> 函数就是干这个的，<code>yield</code> 这一行是<b>分界线</b>——之前是"开门前的准备"，之后是"关门时的收尾"。
+</div>
+
+<pre><code>@asynccontextmanager                            # ① 装饰器: 把下面这个 async 函数变成"开关"
+async def lifespan(app: FastAPI):
+    # ② 启动阶段 (yield 之前) —— 餐厅还没开门
+    cfg = get_settings()                          # 实时读配置
+    try:
+        validate_production_security(cfg)         # 检查安全(弱密钥就报错)
+    except InsecureJWTConfigError as e:
+        logger.critical(f"Refusing to start: {e}")
+        raise                                     # 抛错 → 整个进程拒绝启动
+
+    create_tables()                               # 建好数据库表
+
+    logger.info(f"UniKB v{__version__} starting... env={cfg.app_env}")
+    yield                                         # ③ ★ 分界线 ★ 这里开始正式对外服务
+    # ④ 关闭阶段 (yield 之后) —— 餐厅要打烊了
+    logger.info("UniKB shutting down.")</code></pre>
+
+<div class="note">
+<b>关于 <code>yield</code> 不懂的</b>：你可以把 <code>yield</code> 想成"暂停"。函数执行到 <code>yield</code>，
+就停下来让外面的程序（uvicorn）开始接客；等到外面说要关店了，<code>yield</code> 后面的代码才会继续跑。<br>
+这是 Python 异步上下文管理器的标准写法，FastAPI 用它替代了老式的 <code>@app.on_event("startup")</code>。
+</div>
+
+<h2>四、第四段：那个看着吓人的 <code>SecurityHeadersMiddleware</code>（第 53–90 行）</h2>
+
+<div class="metaphor">
+  <span class="tag">这一段最难，慢慢看</span>
+  把它想成餐厅门口的<b>服务员</b>。每个客人（请求）进来不用他管，但<b>每道菜（响应）端出去前</b>，
+  他会偷偷在盘子里塞一张小纸条——上面写着各种"安全提醒"（CSP / HSTS 等）。<br>
+  关键技巧：他不是直接改菜，而是<b>替换了"传菜员"</b>。原本的传菜员叫 <code>send</code>，
+  他造了个新传菜员 <code>_send</code>，内层要把菜端出去时走的是 <code>_send</code>，于是他就有机会在菜出门前塞纸条了。
+</div>
+
+<pre><code>class SecurityHeadersMiddleware:
+    """统一安全响应头."""
+    def __init__(self, app):
+        self.app = app                            # ① 记住"被我包住的下一层"
+
+    async def __call__(self, scope, receive, send):
+        # ② ASGI 协议: 每个请求都被表示成 3 个参数
+        #    scope   = 这个请求的环境信息(类型、路径、headers…)
+        #    receive = 一个函数, 用来读请求体
+        #    send    = 一个函数, 用来发响应
+
+        if scope["type"] != "http":               # ③ 非 HTTP(比如 WebSocket) 直接放行
+            await self.app(scope, receive, send)
+            return
+
+        async def _send(message):                # ④ ★ 核心: 造一个新的 send 函数
+            if message["type"] == "http.response.start":
+                # 只在"响应刚开始"这一步动手(后面就不改了)
+                headers = message.get("headers") or []
+                headers.append((b"x-content-type-options", b"nosniff"))
+                headers.append((b"x-frame-options", b"DENY"))
+                headers.append((b"x-xss-protection", b"1; mode=block"))
+                cfg = get_settings()
+                if cfg.app_env == "prod":
+                    headers.append((b"strict-transport-security",
+                                   b"max-age=31536000; includeSubDomains"))
+                headers.append((b"content-security-policy",
+                               b"default-src 'self'; script-src 'self' 'unsafe-eval'; ..."))
+                headers.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
+                message["headers"] = headers     # 把加好的头写回去
+            await send(message)                  # ⑤ 最后才把消息交给原本的 send(真发出)
+
+        await self.app(scope, receive, _send)    # ⑥ 把新 send 传给下一层</code></pre>
+
+<div class="note">
+<b>关于 <code>scope/receive/send</code> 不懂的</b>：这是 FastAPI 底层的 ASGI 协议规定。
+你不用背它，只要记住——<u>中间件本质上就是一个"接收这 3 个参数的函数"</u>。<br>
+你可以把它当成"约定俗成的函数签名"，就像每个餐厅服务员都得穿制服一样。<br>
+<code>scope["type"]</code> 看"这是 HTTP 还是 WebSocket"，<code>receive()</code> 读请求，<code>send(...)</code> 发响应——就这么简单。
+</div>
+
+<div class="note">
+<b>关于那堆 <code>b"x-content-type-options"</code> 不懂的</b>：这些是 HTTP 响应头。
+<code>b"..."</code> 前面的 <code>b</code> 表示"bytes 字符串"（HTTP 协议是字节流，不是普通文本）。<br>
+具体含义：nosniff = 防浏览器乱猜文件类型；DENY = 不允许被嵌进 iframe（防点击劫持）；CSP = 限制页面能加载哪些脚本（降 XSS 风险）。
+你不用背，知道"这是一堆安全相关的响应头"就够了。
+</div>
+
+<h2>五、第五段：创建 app + 挂中间件（第 93–112 行）</h2>
+
+<pre><code>app = FastAPI(                                  # ① 开餐厅!
+    title="UniKB - 通用企业级 RAG 知识库平台",
+    description="Multi-Agent + MCP + Hybrid Search + Full-Stack",
+    version=__version__,                          # 版本号 "0.1.0"
+    lifespan=lifespan,                           # ★ 把上面的 lifespan 接进来
+)
+
+# ② 拿到允许的域名列表
+_cors_origins = _parse_cors_origins(get_settings().cors_allowed_origins)
+
+app.add_middleware(                              # ③ 挂第一层中间件
+    CORSMiddleware,                              # 跨域处理
+    allow_origins=_cors_origins,                 # 用白名单(不是 "*"!)
+    allow_credentials=True,                      # 允许带 cookie
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.add_middleware(SecurityHeadersMiddleware)     # ④ 挂第二层中间件</code></pre>
+
+<div class="note">
+<b>为什么不能用 <code>allow_origins=["*"]</code></b>：注释特意标了。<br>
+<code>"*"</code> 是"允许任何网站"，<code>allow_credentials=True</code> 是"允许带登录 cookie"。
+<u>这两个不能同时开</u>——否则任何网站都能借用户登录态调你的接口，等于没防护。<br>
+所以这里用白名单 <code>_cors_origins</code>，一个一个列出来允许谁。
+</div>
+
+<h2>六、第六段：把 5 个部门挂上来（第 114–118 行）</h2>
+
+<pre><code>app.include_router(health.router)              # 健康检查部门
+app.include_router(auth.router)                # 登录注册部门
+app.include_router(documents.router)           # 文档上传部门
+app.include_router(chat.router)                # 问答部门
+app.include_router(history.router)             # 历史记录部门</code></pre>
+
+<p class="mut">这 5 行就是把 <code>api/</code> 目录下 5 个文件里各自定义的 <code>router</code>（接口集合）"拧"到主 app 上。
+挂完之后，那些文件里写的 <code>/auth/login</code> / <code>/documents/upload</code> / <code>/chat/stream</code> 等接口才真正能被访问。</p>
+
+<h2>七、最后一段：<code>if __name__ == "__main__"</code>（第 121–131 行）</h2>
+
+<pre><code>if __name__ == "__main__":                     # ① 只有"直接运行本文件"时才执行
+    import uvicorn                               # ② 借 uvicorn(它是个 Web 服务器)
+    from app.core.config import settings
+
+    uvicorn.run(                                 # ③ 让 uvicorn 启动 app
+        "app.main:app",                          # 告诉它 app 对象在哪
+        host=settings.app_host,                 # 监听哪个 IP
+        port=settings.app_port,                 # 监听哪个端口
+        reload=(settings.app_env == "dev"),     # 开发环境改代码自动重启
+    )</code></pre>
+
+<div class="note">
+<b><code>if __name__ == "__main__"</code> 不懂的</b>：Python 的约定。<br>
+当你<u>直接</u>运行这个文件（<code>python main.py</code>）时，<code>__name__</code> 的值就是 <code>"__main__"</code>，这一段才会跑。<br>
+如果是<u>被 import</u>（比如 uvicorn 用 <code>"app.main:app"</code> 字符串去找），这段就不跑。<br>
+所以这一段就是个"方便的本地启动入口"，部署时一般不用它，用 docker / bat 脚本调 uvicorn。
+</div>
+
+<!-- ============ 启动流程 ============ -->
+<h2>八、用一张图把整个流程串起来</h2>
+
+<svg viewBox="0 0 680 360" xmlns="http://www.w3.org/2000/svg" font-family="monospace">
+  <defs>
+    <marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#3fb950"/>
+    </marker>
+  </defs>
+
+  <text x="10" y="20" fill="#8b949e" font-size="13">① 启动阶段（lifespan 的 yield 之前）</text>
+  <g font-size="11.5" fill="#c9d1d9">
+    <rect x="10" y="35" width="130" height="44" rx="6" fill="#1c2230" stroke="#58a6ff"/>
+    <text x="20" y="54">import 模块</text>
+    <text x="20" y="70" fill="#8b949e" font-size="10">借工具</text>
+
+    <rect x="160" y="35" width="140" height="44" rx="6" fill="#1c2230" stroke="#58a6ff"/>
+    <text x="170" y="54">app = FastAPI(...)</text>
+    <text x="170" y="70" fill="#8b949e" font-size="10">开餐厅</text>
+
+    <rect x="320" y="35" width="140" height="44" rx="6" fill="#1c2230" stroke="#3fb950"/>
+    <text x="330" y="54">校验安全+建表</text>
+    <text x="330" y="70" fill="#8b949e" font-size="10">lifespan 启动段</text>
+
+    <rect x="480" y="35" width="140" height="44" rx="6" fill="#1c2230" stroke="#3fb950"/>
+    <text x="490" y="54">yield 开服</text>
+    <text x="490" y="70" fill="#8b949e" font-size="10">正式接客</text>
+  </g>
+  <path d="M140,57 L158,57" stroke="#3fb950" stroke-width="2" marker-end="url(#ar)"/>
+  <path d="M300,57 L318,57" stroke="#3fb950" stroke-width="2" marker-end="url(#ar)"/>
+  <path d="M460,57 L478,57" stroke="#3fb950" stroke-width="2" marker-end="url(#ar)"/>
+
+  <text x="10" y="115" fill="#8b949e" font-size="13">② 运行阶段（接客）</text>
+  <rect x="10" y="130" width="660" height="80" rx="8" fill="#0d1117" stroke="#8b949e"/>
+  <text x="22" y="153" fill="#c9d1d9" font-size="12">请求进来 → ① CORS 中间件（最外层）→ ② SecurityHeaders 中间件 → ③ 对应的 router（5 个部门之一）</text>
+  <text x="22" y="173" fill="#c9d1d9" font-size="12">router 处理完 → 响应出来 → 经过 SecurityHeaders 时被偷偷加了安全头 → 经过 CORS → 回给浏览器</text>
+  <text x="22" y="193" fill="#8b949e" font-size="11">★ 中间件像洋葱皮，请求和响应都双向过 ★</text>
+
+  <text x="10" y="245" fill="#8b949e" font-size="13">③ 关闭阶段（lifespan 的 yield 之后）</text>
+  <rect x="10" y="260" width="660" height="44" rx="8" fill="#0d1117" stroke="#8b949e"/>
+  <text x="22" y="285" fill="#c9d1d9" font-size="12">进程收到关闭信号 → lifespan 的 yield 之后执行 → logger.info("shutting down")</text>
+
+  <text x="10" y="335" fill="#8b949e" font-size="11">部署时通常不直接跑 main.py，而是用 start_unikb.bat 或 docker 调 uvicorn 启动</text>
+</svg>
+<p class="legend">图 · 启动 → 运行 → 关闭 三阶段</p>
+
+<!-- ============ 记住 ============ -->
+<h2>九、你只要记住这 5 件事</h2>
+<div class="takeaway">
+<ol>
+  <li><b>main.py 不写业务</b>，只装配：启动逻辑 + 2 个中间件 + 5 个 router</li>
+  <li><b>lifespan 的 yield 是分水岭</b>：之前=启动准备（校验安全+建表），之后=关闭收尾</li>
+  <li><b>中间件是洋葱皮</b>：请求进、响应出都要过。<code>SecurityHeaders</code> 那段吓人的代码，本质就是<u>替换 send 函数</u>在响应出门前加安全头</li>
+  <li><b>两个安全红线</b>：① 弱 JWT 密钥 → 拒绝启动；② CORS 不能 <code>"*"</code>+credentials 同开</li>
+  <li><b>真正的接口不在这</b>：登录在 <code>api/auth.py</code>，上传在 <code>api/documents.py</code>，问答在 <code>api/chat.py</code>。本文件只是把它们"拧"上来</li>
+</ol>
+</div>
+
+<p class="mut">下一步建议：直接看 <code>stage1_ingest_deep.html</code>（上传文档那条线）或 <code>stage4_api_security_deep.html</code>（问答 SSE + 鉴权）。那些文件才是有"做菜"逻辑的地方。如果哪个具体符号还不懂，告诉我哪一行。</p>
+
+<footer>main.py 零基础版 · 完全用生活类比讲透 · 基于 backend/app/main.py 真实源码</footer>
+
+</div>
+</body>
+</html>

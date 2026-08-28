@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 阶段3 · Agent 回环详解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#0a0e14; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --purple:#bc8cff; --red:#ff7b72; --cyan:#39c5cf; }
+  *{box-sizing:border-box}
+  body{margin:0 auto;background:var(--bg);color:var(--text);line-height:1.7;
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    padding:30px 34px 70px;max-width:1120px}
+  h1{font-size:24px;margin:0 0 4px;padding-bottom:12px;border-bottom:2px solid var(--border)}
+  h2{font-size:19px;margin:36px 0 12px;color:var(--blue);border-left:4px solid var(--blue);padding-left:10px}
+  h3{font-size:15px;color:var(--purple);margin:20px 0 6px}
+  p{margin:9px 0}
+  .lead{color:var(--muted);font-size:14px}
+  .file{display:inline-block;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:2px 9px;font-family:monospace;font-size:12.5px;color:var(--green)}
+  pre{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow:auto;font-family:"SF Mono",Consolas,monospace;font-size:12.3px;line-height:1.55;color:#c9d1d9}
+  code{background:#21262d;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12.5px;color:#79c0ff}
+  .note{background:rgba(210,153,34,.12);border:1px solid rgba(210,153,34,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .key{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .warn{background:rgba(255,123,114,.12);border:1px solid rgba(255,123,114,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  table{border-collapse:collapse;width:100%;font-size:12.8px;margin:12px 0}
+  th,td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel);color:var(--muted)}
+  ul{margin:8px 0;padding-left:20px} li{margin:5px 0}
+  svg{display:block;margin:14px auto;background:var(--panel);border:1px solid var(--border);border-radius:10px}
+  .step{display:inline-block;min-width:22px;height:22px;line-height:22px;text-align:center;background:var(--blue);color:#04111f;font-weight:700;border-radius:50%;font-size:12px;margin-right:6px}
+</style>
+</head>
+<body>
+<h1>UniKB · 阶段3 · Agent 回环详解</h1>
+<p class="lead">LangGraph 编排的多 Agent：Planner → Retriever → Coder → Reviewer。重点是 <code>add_conditional_edges</code> 让 Reviewer 不通过时<strong>真回环</strong>到 Retriever 重搜，<code>MAX_REVIEWER_RETRIES=2</code> 防死循环。核心文件：<code>graph.py</code>、<code>llm_router.py</code>、<code>tools.py</code>、<code>safe_eval.py</code>。</p>
+
+<h2>0. 状态图</h2>
+<svg width="820" height="230" viewBox="0 0 820 230" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,PingFang SC,sans-serif">
+  <defs>
+    <marker id="ag" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#58a6ff"/></marker>
+    <marker id="agr" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#ff7b72"/></marker>
+  </defs>
+  <rect x="40" y="90" width="120" height="42" rx="8" fill="#161b22" stroke="#bc8cff"/>
+  <text x="100" y="115" fill="#bc8cff" font-size="13" text-anchor="middle">Planner</text>
+  <rect x="210" y="90" width="120" height="42" rx="8" fill="#161b22" stroke="#58a6ff"/>
+  <text x="270" y="115" fill="#58a6ff" font-size="13" text-anchor="middle">Retriever</text>
+  <rect x="380" y="90" width="120" height="42" rx="8" fill="#161b22" stroke="#58a6ff"/>
+  <text x="440" y="115" fill="#58a6ff" font-size="13" text-anchor="middle">Coder</text>
+  <rect x="550" y="90" width="120" height="42" rx="8" fill="#161b22" stroke="#3fb950"/>
+  <text x="610" y="115" fill="#3fb950" font-size="13" text-anchor="middle">Reviewer</text>
+  <rect x="700" y="90" width="80" height="42" rx="8" fill="#0a0e14" stroke="#8b949e"/>
+  <text x="740" y="115" fill="#8b949e" font-size="13" text-anchor="middle">END</text>
+  <path d="M160,111 L210,111" stroke="#58a6ff" stroke-width="1.6" fill="none" marker-end="url(#ag)"/>
+  <path d="M330,111 L380,111" stroke="#58a6ff" stroke-width="1.6" fill="none" marker-end="url(#ag)"/>
+  <path d="M500,111 L550,111" stroke="#58a6ff" stroke-width="1.6" fill="none" marker-end="url(#ag)"/>
+  <path d="M670,111 L700,111" stroke="#3fb950" stroke-width="1.6" fill="none" marker-end="url(#ag)"/>
+  <path d="M610,132 L610,180 L330,180 L330,132" stroke="#ff7b72" stroke-width="1.6" fill="none" marker-end="url(#agr)"/>
+  <text x="470" y="200" fill="#ff7b72" font-size="12" text-anchor="middle">retry (pass=false 且 retry_count &lt; 2) → 回到 Retriever 重搜</text>
+  <text x="690" y="78" fill="#8b949e" font-size="11">pass=true → END</text>
+</svg>
+
+<h2>1. 状态定义 AgentState</h2>
+<p><span class="file">app/agents/graph.py</span>。<code>AgentState</code> 是图的共享状态（TypedDict），每个节点读改写它。</p>
+<pre>class AgentState(TypedDict):
+    messages: Annotated[List[BaseMessage], "对话消息"]
+    kb_id:   Annotated[str, "目标知识库 ID; 配合 kb_registry 的 ACL"]
+    plan: str; retrieved: str; draft: str; final: str
+    trace: List[dict]                  # 每个节点的决策/原始输出, 供前端分步展示 + 审计
+    retry_count: int                   # reviewer 决定 retry 时递增, 超阈值强制 END
+    last_reviewer_reason: str          # 终止时返回原因</pre>
+<div class="warn">⚠️ <strong>ACL 关键点</strong>：<code>kb_id</code> 显式传入 state，retriever 节点用 <code>state["kb_id"]</code> 调 <code>build_tools(kb_id=...)</code>，<strong>不再默认走 "default"</strong>。这是修复"Agent 架空私有 kb 的 ACL"的 bug。</div>
+
+<h2>2. 节点实现</h2>
+<h3>2.1 planner_node — 结构化决策</h3>
+<pre>PLANNER_SYS = (
+    "你是一个任务规划 Agent。...必须严格按 JSON 输出:\n"
+    '{"needs_calculator":..., "needs_retrieval":..., "needs_date":..., "keywords":"..."}'
+)
+def planner_node(state):
+    llm = get_llm()
+    out = llm.invoke([SystemMessage(content=PLANNER_SYS), state["messages"][-1]])
+    decision = _parse_planner_decision(out.content)   # 多层容错解析
+    state["trace"] = _append_trace(state, "planner", {"raw": raw, "decision": decision})
+    return state</pre>
+<div class="key">📌 planner 输出 JSON（needs_calculator / needs_retrieval / needs_date / keywords），供 retriever 节点做工具路由。<code>_parse_planner_decision</code> 有 4 层容错：整体 json.loads → 去代码块 → 正则抓块 → 全失败 fallback（默认走 retrieval）。</div>
+
+<h3>2.2 retriever_node — 工具路由</h3>
+<pre>def retriever_node(state):
+    decision = ...  # 从 trace 取 planner 的 decision
+    kb_id = state.get("kb_id") or "default"
+    tools = build_tools(kb_id=kb_id)              # hybrid_search / calculator / current_date
+    tool_map = {t.name: t for t in tools}
+    parts = []
+    if decision.get("needs_calculator"):
+        expr = _extract_calc_expression(state["messages"][-1].content)
+        parts.append("calculator: " + tool_map["calculator"].invoke(expr))   # 真去算
+    if decision.get("needs_date"):
+        parts.append("current_date: " + tool_map["current_date"].invoke({}))
+    if decision.get("needs_retrieval", True):
+        res = tool_map["hybrid_search"].invoke({"query": keywords, "top_k": 5})
+        parts.append(res)
+    state["retrieved"] = "\n\n".join(parts)
+    return state</pre>
+<div class="note">⚠️ <code>hybrid_search</code> 工具内部复用 <code>get_retriever(kb_id)</code> + <code>get_reranker()</code> 单例，与 API 主链路查同一份知识库——保证后端切换（chroma/numpy）后 Agent 仍一致。</div>
+
+<h2>3. ③ 回环核心：route_review + add_conditional_edges</h2>
+<p>这是阶段3 与"普通函数链 RAG"的本质区别。<strong>Reviewer 不就地重写，是否回到 Retriever 由图的 conditional edge 决定</strong>。</p>
+<pre>def reviewer_node(state):
+    llm = get_llm()
+    out = llm.invoke([SystemMessage(content=REVIEWER_SYS), ...])
+    decision = _parse_reviewer_decision(out.content)   # {"pass":bool,"reason":str}
+    state["final"] = state.get("draft","")              # 默认等于 draft
+    state["trace"] = _append_trace(state, "reviewer", {"raw":..., "decision":decision, ...})
+    return state
+
+def route_review(state) -> str:
+    decision = ...  # 从 trace 取 reviewer 决策
+    if not decision: return "pass"
+    retries = int(state.get("retry_count", 0) or 0)
+    if decision.get("pass"): return "pass"
+    if retries &gt;= MAX_REVIEWER_RETRIES:                 # 超过阈值强制结束
+        reason = decision.get("reason") or "reviewer reached max retries"
+        state["final"] = (state["final"] + "\n\n[reviewer-retry-exhausted] " + reason).strip()
+        return "pass"
+    state["retry_count"] = retries + 1                  # 计数+1 写回 state
+    return "retry"
+
+def build_agent_graph():
+    g = StateGraph(AgentState)
+    g.add_node("planner", planner_node)
+    g.add_node("retriever", retriever_node)
+    g.add_node("coder", coder_node)
+    g.add_node("reviewer", reviewer_node)
+    g.set_entry_point("planner")
+    g.add_edge("planner", "retriever")
+    g.add_edge("retriever", "coder")
+    g.add_edge("coder", "reviewer")
+    g.add_conditional_edges("reviewer", route_review,
+                            {"retry": "retriever", "pass": END})   # 真回环
+    return g.compile()</pre>
+<div class="key">📌 <code>MAX_REVIEWER_RETRIES=2</code>：这是 retry 总数（含首跑），超过强制 END（把 reason 拼到 final 让用户看到），即使 LLM 一直判 retry 也不会无限循环。retry 时 <code>retry_count</code> 单调累加。</div>
+
+<h2>4. LLM 路由 llm_router.py</h2>
+<p><span class="file">app/agents/llm_router.py</span>。按 <code>(provider, model)</code> 缓存 client；fake 模式用 <code>LocalDemoLLM</code>。</p>
+<pre>@lru_cache(maxsize=16)
+def _build_llm(provider, model):
+    if settings.fake_llm or os.environ.get("UNIKB_FAKE_LLM") in ("1","true","yes"):
+        return LocalDemoLLM()                 # 不调外部; 按 system prompt 关键词判定
+    return LLMRouter().get(provider=provider, model=model)
+
+def get_llm(provider=None, model=None):
+    if provider is None and model is None:
+        provider, model = _resolve_default_pair()
+    else:
+        provider = (provider or settings.default_llm_provider).lower()
+        model = model or settings.get_llm_model(provider)
+    return _build_llm(provider, model)
+
+def get_llm_text_callable(provider=None, model=None):
+    llm = get_llm(provider, model)
+    def _call(prompt):
+        out = llm.invoke(prompt)
+        return out if isinstance(out, str) else getattr(out, "content", "") or ""
+    return _call</pre>
+<div class="key">📌 <code>LocalDemoLLM</code> 是本地演示模型：识别 system 里的"任务规划/质量审查/回答生成"角色，返回对应 JSON 或模板答案，让 fake 模式也能跑通整图（planner→retriever→coder→reviewer 全链路）。<code>get_llm_text_callable</code> 是给 HyDE/查询改写用的纯文本适配器（见阶段2 坑点）。</div>
+
+<h2>5. 工具与 safe_eval</h2>
+<p><span class="file">app/agents/tools.py</span> 暴露 3 个工具：<code>hybrid_search</code> / <code>calculator</code> / <code>current_date</code>。<code>calculator</code> 内部用 <code>safe_eval</code> 而不是裸 <code>eval</code>。</p>
+<pre>@tool
+def calculator(expression: str) -> str:
+    "安全计算数学表达式: + - * / // % **, 一元正负, math.* 函数"
+    try: return str(safe_eval(expression))
+    except SafeEvalError as e: return "计算失败: " + str(e)</pre>
+<div class="warn">⚠️ <strong>为什么不用 eval</strong>：<code>safe_eval</code>（<code>app/agents/safe_eval.py</code>）把表达式解析成 AST，只允许白名单节点（Expression/BinOp/UnaryOp/Constant/Name/Call + 运算符），拒绝 Attribute/Subscript/Lambda/comprehension/JoinedStr 等逃逸载体；Name/Call 标识符必须 <code>[A-Za-z0-9_]</code> 且不以 <code>_</code> 开头，且必须在白名单函数表（sqrt/log/floor...不含 os/sys/open）；限长 500 字符、限 200 AST 节点、禁关键字参数。任何非法语法抛 <code>SafeEvalError</code>。</div>
+
+<h2>6. 易踩坑</h2>
+<table>
+<tr><th>环节</th><th>坑</th><th>对策</th></tr>
+<tr><td>ACL</td><td>Agent 默认走 default kb，架空私有 kb 权限</td><td>state 显式带 kb_id，retriever 用 state["kb_id"]</td></tr>
+<tr><td>Reviewer</td><td>旧版用 <code>if "通过" in out</code> 字符串匹配被误判</td><td>改严格 JSON 解析 <code>{"pass":bool,"reason":str}</code></td></tr>
+<tr><td>回环</td><td>LLM 一直判 retry → 死循环</td><td>retry_count 计数 + MAX_REVIEWER_RETRIES=2 强制 END</td></tr>
+<tr><td>解析</td><td>LLM 输出带 ```json 或格式错乱</td><td>4 层容错（整体/去块/正则/fallback），失败默认 pass</td></tr>
+<tr><td>工具</td><td>裸 eval 执行用户表达式 → 代码注入</td><td>safe_eval 白名单 AST 求值</td></tr>
+<tr><td>性能</td><td>graph.invoke 同步阻塞卡事件循环</td><td>pipeline/chat 用 <code>asyncio.to_thread</code> 卸线程池</td></tr>
+</table>
+
+<h2>7. 本阶段该掌握的 5 件事</h2>
+<div class="key">✅ ① 图是 Planner→Retriever→Coder→Reviewer；② 回环在 <code>add_conditional_edges</code> 不在节点内；③ MAX_REVIEWER_RETRIES 防死循环；④ kb_id 必须显式传 state；⑤ calculator 用 safe_eval 而非 eval。过关进入阶段4 看接口与安全。</div>
+</body>
+</html>

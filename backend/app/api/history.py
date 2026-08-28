@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -17,7 +18,23 @@ from app.api.deps import get_current_user
 router = APIRouter(prefix="/api/v1/history", tags=["history"])
 
 
-_HISTORY_DIR = Path("./data/history")
+# 相对路径 "./data/history" 会随进程 CWD 漂移 (Docker WORKDIR / systemd / 测试
+# chdir), 导致历史会话写到意料之外的位置. 这里按 backend/ 根目录固化为绝对路径.
+_HISTORY_DIR = Path(__file__).resolve().parents[2] / "data" / "history"
+
+# _load -> 修改 -> _save 是 read-modify-write, 并发请求会互相覆盖丢消息.
+# 每个用户一把锁, 串行化同一用户的读写 (不同用户之间不互斥).
+_USER_LOCKS: dict[str, threading.Lock] = {}
+_USER_LOCKS_GUARD = threading.Lock()
+
+
+def _user_lock(user: str) -> threading.Lock:
+    with _USER_LOCKS_GUARD:
+        lock = _USER_LOCKS.get(user)
+        if lock is None:
+            lock = threading.Lock()
+            _USER_LOCKS[user] = lock
+        return lock
 
 
 class HistoryItem(BaseModel):
@@ -79,7 +96,11 @@ async def list_sessions(user: str = Depends(get_current_user)):
             ))
         except Exception:
             continue
-    out.sort(key=lambda x: x.updated_at, reverse=True)
+    # tie-breaker: time.time() 在 Windows 上精度只有 ~15ms, 同一毫秒内创建的
+    # 两个会话 updated_at 完全相同. 只按 updated_at 排序时结果取决于 dict 插入
+    # 顺序, 会话列表顺序会在请求之间随机跳动. 补上 created_at / session_id
+    # 让排序完全确定.
+    out.sort(key=lambda x: (x.updated_at, x.created_at, x.session_id), reverse=True)
     return out
 
 
@@ -114,39 +135,42 @@ async def create_session(payload: Optional[dict] = None, user: str = Depends(get
         "updated_at": now,
         "messages": [],
     }
-    data = _load(user)
-    data[sid] = sess
-    _save(user, data)
+    with _user_lock(user):
+        data = _load(user)
+        data[sid] = sess
+        _save(user, data)
     return {"session_id": sid}
 
 
 @router.post("/{session_id}/append", summary="追加一条消息")
 async def append_message(session_id: str, item: HistoryItem, user: str = Depends(get_current_user)):
-    data = _load(user)
-    sess = data.get(session_id)
-    if not sess:
-        sess = {
-            "title": item.content[:30] or "新会话",
-            "kb_id": "default",
-            "mode": "rag",
-            "created_at": time.time(),
-            "updated_at": time.time(),
-            "messages": [],
-        }
+    with _user_lock(user):
+        data = _load(user)
+        sess = data.get(session_id)
+        if not sess:
+            sess = {
+                "title": item.content[:30] or "新会话",
+                "kb_id": "default",
+                "mode": "rag",
+                "created_at": time.time(),
+                "updated_at": time.time(),
+                "messages": [],
+            }
+            data[session_id] = sess
+        sess["messages"].append(item.model_dump())
+        sess["updated_at"] = time.time()
+        if sess.get("title") == "新会话" and item.role == "user":
+            sess["title"] = item.content[:30] or "新会话"
         data[session_id] = sess
-    sess["messages"].append(item.model_dump())
-    sess["updated_at"] = time.time()
-    if sess.get("title") == "新会话" and item.role == "user":
-        sess["title"] = item.content[:30] or "新会话"
-    data[session_id] = sess
-    _save(user, data)
+        _save(user, data)
     return {"session_id": session_id, "message_count": len(sess["messages"])}
 
 
 @router.delete("/{session_id}", summary="删除会话")
 async def delete_session(session_id: str, user: str = Depends(get_current_user)):
-    data = _load(user)
-    if session_id in data:
-        del data[session_id]
-        _save(user, data)
+    with _user_lock(user):
+        data = _load(user)
+        if session_id in data:
+            del data[session_id]
+            _save(user, data)
     return {"ok": True}

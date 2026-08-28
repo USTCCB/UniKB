@@ -23,6 +23,7 @@ from app.agents.graph import (
     build_agent_graph,
     planner_node,
     retriever_node,
+    reviewer_node,
     route_review,
 )
 
@@ -241,27 +242,130 @@ def test_route_review_pass_returns_END_label(monkeypatch):
 
 
 def test_route_review_retry_within_limit_returns_retry_label(monkeypatch):
+    """pass=False 且 retry_count 未达上限 -> "retry".
+
+    Regression: route_review 必须是**纯函数**。之前它在这里顺手递增 retry_count,
+    但 conditional edge 的副作用不会写回 checkpoint, 导致 MAX_REVIEWER_RETRIES
+    在真实图执行中永不生效 (Reviewer 持续判 false 会无限回环, 直到
+    GraphRecursionError)。计数递增已移到 reviewer_node。
+    """
     state = _base_state(retry_count=0)
     state["trace"].append({
         "role": "reviewer",
         "content": {"decision": {"pass": False, "reason": "需要引用"}, "raw": ""},
     })
-    out = route_review(state)
-    assert out == "retry"
-    assert state["retry_count"] == 1, "retry_count 必须递增"
+    assert route_review(state) == "retry"
+    assert state["retry_count"] == 0, "route_review 不得修改 state (branch 副作用不落盘)"
 
 
 def test_route_review_retry_exhausted_returns_pass_label():
+    """retry_count 达上限 -> "pass" (结束)。
+
+    exhausted 标记由 reviewer_node 写进 final, edge 只负责路由。
+    """
     state = _base_state(retry_count=MAX_REVIEWER_RETRIES)
     state["trace"].append({
         "role": "reviewer",
         "content": {"decision": {"pass": False, "reason": "还是不行"}, "raw": ""},
     })
-    out = route_review(state)
-    assert out == "pass"
-    assert "reviewer-retry-exhausted" in state["final"], (
-        f"final 应标记 exhausted, 实际 {state['final']!r}"
+    assert route_review(state) == "pass"
+    assert state["final"] == "", "route_review 不得修改 final"
+
+
+def test_reviewer_node_increments_retry_count(monkeypatch):
+    """reviewer_node 在 pass=false 时递增 retry_count (唯一可靠的写入点)."""
+    state = _base_state(retry_count=0, draft="草稿 A")
+    monkeypatch.setattr(
+        "app.agents.graph.get_llm",
+        lambda: _ReviewerFakeLLM('{"pass": false, "reason": "缺少引用"}'),
     )
+    out = reviewer_node(state)
+    assert out["retry_count"] == 1, "pass=false 必须递增 retry_count"
+    assert out["last_reviewer_reason"] == "缺少引用"
+    # 未达上限时 final 保持 draft, 不加 exhausted 标记
+    assert out["final"] == "草稿 A"
+
+
+def test_reviewer_node_does_not_increment_on_pass(monkeypatch):
+    """pass=true 时不递增计数."""
+    state = _base_state(retry_count=1, draft="草稿 B")
+    monkeypatch.setattr(
+        "app.agents.graph.get_llm",
+        lambda: _ReviewerFakeLLM('{"pass": true, "reason": "ok"}'),
+    )
+    out = reviewer_node(state)
+    assert out["retry_count"] == 1
+
+
+def test_reviewer_node_marks_exhausted_when_limit_reached(monkeypatch):
+    """达到 MAX_REVIEWER_RETRIES 时, final 上追加 exhausted 标记."""
+    state = _base_state(retry_count=MAX_REVIEWER_RETRIES - 1, draft="草稿 C")
+    monkeypatch.setattr(
+        "app.agents.graph.get_llm",
+        lambda: _ReviewerFakeLLM('{"pass": false, "reason": "还是不行"}'),
+    )
+    out = reviewer_node(state)
+    assert out["retry_count"] == MAX_REVIEWER_RETRIES
+    assert "reviewer-retry-exhausted" in out["final"], (
+        f"final 应标记 exhausted, 实际 {out['final']!r}"
+    )
+
+
+def test_agent_graph_terminates_when_reviewer_always_rejects(monkeypatch):
+    """端到端回归: Reviewer 永远判 false 时, 图必须在 MAX_REVIEWER_RETRIES 内终止.
+
+    这是本文件最重要的测试。修复前 reviewer 会被调用 13 次直到 LangGraph 的
+    recursion_limit 熔断抛 GraphRecursionError (一次请求烧掉 26+ 次 LLM 调用)。
+    recursion_limit 设得足够大, 确保防死循环一旦再次失效, 这里必然失败。
+    """
+    from langchain_core.tools import tool as _tool
+
+    planner_json = json.dumps({
+        "needs_calculator": False,
+        "needs_retrieval": True,
+        "needs_date": False,
+        "keywords": "q",
+    })
+    reject = json.dumps({"pass": False, "reason": "永远不通过"})
+    calls = {"reviewer": 0}
+
+    class RouterLLM:
+        def invoke(self, msgs):
+            head = msgs[0].content if msgs else ""
+            if "任务规划" in head:
+                return AIMessage(content=planner_json)
+            if "质量审查" in head:
+                calls["reviewer"] += 1
+                return AIMessage(content=reject)
+            return AIMessage(content="草稿答案")
+
+    monkeypatch.setattr("app.agents.graph.get_llm", lambda: RouterLLM())
+
+    @_tool
+    def hybrid_search(query: str, top_k: int = 5) -> str:
+        "stub"
+        return "ctx: relevant info"
+
+    monkeypatch.setattr(
+        "app.agents.graph.build_tools", lambda kb_id="default": [hybrid_search]
+    )
+
+    graph = build_agent_graph()
+    out = graph.invoke(
+        {
+            "messages": [HumanMessage(content="q")],
+            "kb_id": "default",
+            "plan": "", "retrieved": "", "draft": "", "final": "",
+            "trace": [], "retry_count": 0, "last_reviewer_reason": "",
+        },
+        config={"recursion_limit": 40},
+    )
+    assert calls["reviewer"] == MAX_REVIEWER_RETRIES, (
+        f"reviewer 应恰好调用 {MAX_REVIEWER_RETRIES} 次, 实际 {calls['reviewer']} 次 "
+        f"(防死循环失效时会远大于此值)"
+    )
+    assert out["retry_count"] == MAX_REVIEWER_RETRIES
+    assert "reviewer-retry-exhausted" in (out.get("final") or "")
 
 
 def test_route_review_missing_decision_returns_pass_label():

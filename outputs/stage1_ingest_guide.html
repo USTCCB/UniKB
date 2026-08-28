@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 阶段1 · 入库链路代码详解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950; --amber:#d29922; --purple:#bc8cff; }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.65;padding:28px;}
+  h1{font-size:22px;margin:0 0 6px}
+  h2{font-size:17px;margin:28px 0 10px;border-left:4px solid var(--blue);padding-left:10px}
+  h3{font-size:14px;color:var(--muted);font-weight:600;margin:18px 0 6px}
+  p{margin:8px 0}
+  .lead{color:var(--muted);font-size:14px}
+  .file{display:inline-block;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:2px 8px;font-family:monospace;font-size:13px;color:var(--green)}
+  pre{background:#0a0e14;border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow:auto;font-family:"SF Mono",Consolas,monospace;font-size:12.5px;line-height:1.55;color:#c9d1d9}
+  code{background:#21262d;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12.5px;color:#79c0ff}
+  .note{background:rgba(210,153,34,.12);border:1px solid rgba(210,153,34,.4);border-radius:8px;padding:10px 14px;font-size:13px;margin:10px 0}
+  .key{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.4);border-radius:8px;padding:10px 14px;font-size:13px;margin:10px 0}
+  ul{margin:8px 0;padding-left:20px}
+  li{margin:5px 0}
+  table{border-collapse:collapse;width:100%;font-size:13px;margin:10px 0}
+  th,td{border:1px solid var(--border);padding:7px 10px;text-align:left}
+  th{background:var(--panel);color:var(--muted)}
+  .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;margin-right:6px}
+  .t-blue{background:rgba(88,166,255,.15);color:#79c0ff}
+  .t-green{background:rgba(63,185,80,.15);color:#3fb950}
+  .t-amber{background:rgba(210,153,34,.15);color:#d29922}
+</style>
+</head>
+<body>
+<h1>UniKB · 阶段1 入库链路代码详解</h1>
+<p class="lead">从「原始文件」到「向量 + BM25 双索引落库」的完整代码路径。<strong>入口在 <code>api/documents.py</code> 的 <code>upload_document</code>，链路在 <code>app/rag/</code> 下。</strong></p>
+
+<h2>0. 编排总览（documents.py）</h2>
+<p><span class="file">backend/app/api/documents.py</span> 的 <code>upload_document</code> 把整条链路串起来，全部 CPU 密集步骤都用 <code>asyncio.to_thread</code> 卸到线程池，避免阻塞事件循环：</p>
+<pre>raw   = await asyncio.to_thread(DocumentParser().parse, str(dest))          # ②解析
+text  = await asyncio.to_thread(DocumentCleaner(enabled=...).clean, raw)   # ③清洗
+chunks= await asyncio.to_thread(TextChunker(adaptive=...).split, text, doc_id) # ④切分
+# 可选的 HyDE 元数据增强 (无 LLM 时抽取式回退)
+retriever = get_retriever(kb_id)
+await retriever.add_documents_async(ids=..., documents=..., metadatas=...) # ⑤+落库</pre>
+<p>落库这一步走 <code>HybridRetriever.add_documents_async</code>，由它同时写入向量库（Chroma）和词项库（BM25），所以「写进 vector_store + bm25_store」在代码里是经 retriever 扇出，而不是 upload 直接调两个 store。</p>
+
+<h2>① 解析 — parser.py</h2>
+<p><span class="file">app/rag/parser.py</span> · <code>DocumentParser</code></p>
+<ul>
+  <li><strong>支持类型</strong>：<code>.pdf .md .markdown .txt .docx .png .jpg .jpeg</code>（<code>SUPPORTED</code> 集合）。不支持直接抛 <code>ValueError</code>。</li>
+  <li><strong>按后缀分发</strong>：PDF 用 <code>pypdf.PdfReader</code> 逐页抽取，页间用 <code>"\n\n"</code> 拼接；DOCX 用 <code>python-docx</code> 取段落；MD/TXT 直接读文本；图片走 OCR。</li>
+  <li><strong>图片 OCR</strong>（<code>_parse_image_ocr</code>）：<code>pytesseract.image_to_string(img, lang="chi_sim+eng")</code>，且是<strong>惰性 import</strong> + try/except，OCR 不可用（没装 tesseract）时直接返回空串，不让整个上传挂掉。</li>
+</ul>
+<pre>def parse(self, file_path: str) -> str:
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in self.SUPPORTED: raise ValueError(...)
+    if suffix == ".pdf":     return self._parse_pdf(p)
+    if suffix in {".md",".markdown",".txt"}: return p.read_text(...)
+    if suffix == ".docx":    return self._parse_docx(p)
+    if suffix in {".png",".jpg",".jpeg"}: return self._parse_image_ocr(p)</pre>
+
+<h2>② 清洗 — cleaner.py（质量调优的 60% 在此）</h2>
+<p><span class="file">app/rag/cleaner.py</span> · <code>DocumentCleaner</code>。核心是一个 <code>_STEPS</code> 列表，存 42 条 <code>(正则, 替换串)</code>，<code>clean()</code> 顺序执行。注意它的 <code>rule_count</code> 返回 <code>len(_STEPS)+2</code>（含末尾两步），所以实际是 <strong>44 项</strong>。</p>
+<h3>六类噪声</h3>
+<table>
+<tr><th>类</th><th>代表规则</th><th>作用在文案</th></tr>
+<tr><td>不可见/控制字符</td><td><code>_RE_CONTROL</code> \x00-\x1f、零宽字符、BOM</td><td>去掉黑块/乱码</td></tr>
+<tr><td>HTML/XML 残留</td><td><code>_RE_HTML_TAG</code>、HTML 实体、CDATA</td><td>去标签</td></tr>
+<tr><td>Markdown/富文本</td><td>链接 <code>[t](url)→t</code>、加粗、标题、代码块、表格竖线</td><td>还原文本</td></tr>
+<tr><td>LaTeX</td><td>数学环境、命令、行内/块级 <code>$...$</code></td><td>去公式噪声</td></tr>
+<tr><td>结构性噪声</td><td><code>第 N 页</code>、脚注 <code>[12]</code>、目录点线 <code>.....12</code></td><td>去页眉页脚</td></tr>
+<tr><td>标点/空白归一</td><td>行尾空格、连续空行、全角空格、URL/邮箱→<code>&lt;URL&gt;</code> 占位</td><td>统一形态</td></tr>
+</table>
+<div class="note">⚠️ <strong>幂等性细节</strong>：清洗器自己会把 URL/邮箱替换成 <code>&lt;URL&gt;</code>/<code>&lt;EMAIL&gt;</code> 占位符。所以 <code>_RE_HTML_TAG</code> 用负向先行断言 <code>&lt;(?!URL&gt;|EMAIL&gt;)[^&gt;]+&gt;</code>，避免第二次 clean 把占位符当 HTML 标签抹掉——这是「对同一文本多次 clean 结果一致」的关键。</div>
+<pre>def clean(self, text):
+    out = text
+    for pattern, repl in self._STEPS:   # 顺序: 先去标记/结构, 再空白归一, 最后兜底
+        out = pattern.sub(repl, out)
+    out = _RE_SECTION_NUM.sub(lambda m: m.group(0).rstrip()+" ", out)
+    out = re.sub(r"\n[ \t]+\n", "\n\n", out)
+    return out.strip()</pre>
+<p>开关：<code>DocumentCleaner(enabled=settings.cleaner_enabled)</code>，可在 <code>config.py</code> 一键关。</p>
+
+<h2>③ 切分 — chunker.py（自适应）</h2>
+<p><span class="file">app/rag/chunker.py</span> · <code>TextChunker</code>。这是「短文档 vs 长文档」分别处理的核心。</p>
+<ul>
+  <li><strong>分隔符优先级</strong>：<code>["\n\n","\n","。","！","？",". ","! ","? "," ",""]</code>——先按段落，再按句，最后按字符硬切。</li>
+  <li><strong>自适应（默认开）</strong>：<code>len(text) <= adaptive_short_doc_chars</code>（默认 500）时，整篇作为 1 个 chunk（<code>_c0</code>）；否则把 <code>chunk_size</code> 放大到 <code>adaptive_chunk_size</code>（默认 5500）再递归切，减少碎片、保留长上下文。</li>
+  <li><strong>Overlap（重叠）</strong>：主打包路径切出当前 chunk 后，下一个 buf 取「上一个 chunk 尾部 <code>chunk_overlap</code> 个字符」而不是清空，让相邻 chunk 有重叠改善边界召回；超长句硬切时 step = <code>chunk_size - chunk_overlap</code>，相邻硬切片也重叠。<code>overlap >= chunk_size</code> 会自动退回 <code>size//4</code> 防死循环。</li>
+  <li><strong>幽灵段过滤</strong>：递归切分会产生纯分隔符（如 <code>"。"</code>）空壳，<code>_split_long</code> 里 <code>[s for s in splits if s.strip()]</code> 清掉。</li>
+</ul>
+<pre>def split(self, text, doc_id=""):
+    if self.adaptive and len(text) <= self.adaptive_short_doc_chars:
+        return [Chunk(text, {"doc_id":doc_id,"chunk_id":f"{doc_id}_c0","chunk_index":0})]
+    saved = self.chunk_size; self.chunk_size = self.adaptive_chunk_size
+    try: return self._split_long(text, doc_id)
+    finally: self.chunk_size = saved</pre>
+<div class="key">📌 每个 chunk 的 metadata 都带 <code>doc_id</code> / <code>chunk_id</code>(<code>doc_X_c{i}</code>) / <code>chunk_index</code>——这是后面删除（按 doc_id 批量删）、父文档召回（按 doc_id 找兄弟 chunk）的基础。</div>
+
+<h2>④ 向量化 — embedding.py</h2>
+<p><span class="file">app/rag/embedding.py</span></p>
+<ul>
+  <li><code>EmbeddingService</code>：<strong>惰性加载</strong> <code>SentenceTransformer(model_name, device)</code>，维度从模型取（bge-small→512）；<code>embed()</code> 用 <code>normalize_embeddings=True</code> 输出归一化向量（配合 Chroma 的 cosine）。</li>
+  <li><code>FakeEmbeddingService</code>：64 维字符哈希向量（md5→桶+计数→归一），<strong>不依赖 torch</strong>，专供 CI/沙箱/评估脚本跑通链路。</li>
+  <li>工厂 <code>get_embedding_service()</code>（<code>@lru_cache</code>）：当 <code>settings.fake_embedding</code> 或环境变量 <code>UNIKB_FAKE_EMBEDDING=1</code> 时返回 Fake，否则真模型——这是「CI 不装重依赖也能跑测试」的实现支点之一。</li>
+</ul>
+<pre>def _vec(self, text):                       # FakeEmbeddingService
+    v=[0.0]*self.dim
+    for ch in text:
+        v[int(hashlib.md5(ch.encode()).hexdigest(),16)%self.dim]+=1.0
+    norm=sum(x*x for x in v)**0.5 or 1.0
+    return [x/norm for x in v]</pre>
+
+<h2>⑤ 落库 — vector_store.py + bm25_store.py</h2>
+<h3>向量库 ChromaStore</h3>
+<p><span class="file">app/rag/vector_store.py</span> · 核心是 <code>sanitize_metadata</code> 这张「坑位表」：Chroma 只接受 str/int/float/bool，传 list/dict/None 会整批 upsert 失败。</p>
+<pre>def sanitize_metadata(meta):
+    out={}
+    for k,v in meta.items():
+        if v is None: continue
+        if isinstance(v,(str,int,float,bool)): out[k]=v
+        elif isinstance(v,(list,tuple,set)):   out[k]=", ".join(str(x) for x in v)
+        else: out[k]=str(v)
+    return out</pre>
+<ul>
+  <li><strong>持久化</strong>：<code>PersistentClient(path)</code> + collection 用 <code>hnsw:space=cosine</code>。</li>
+  <li><strong>线程安全</strong>：写操作加 <code>threading.Lock</code>（Chroma 单进程单 collection 写并发不安全，官方建议锁）。</li>
+  <li><code>query(query_embedding, top_k, where)</code> 返回统一结构 <code>{id, document, metadata, distance}</code>；<code>get_ids_by_doc_id</code> 按 <code>doc_id</code> 批量取 chunk id 供删除。</li>
+</ul>
+<h3>词项库 BM25Store</h3>
+<p><span class="file">app/rag/bm25_store.py</span> · 内存索引 + 惰性重建：</p>
+<ul>
+  <li><code>_tokenize</code>：中英混合切分 <code>[一-龥]+|[a-z0-9]+</code>，中文按字、英文数字按词。</li>
+  <li><strong>惰性重建</strong>：<code>add()</code> 只把 doc 塞进列表并置 <code>dirty=True</code>，不立即建索引；首次 <code>query()</code> 才在锁内重建（双重检查 + 文档数阈值），避免 N 次上传反复重建拖慢响应。</li>
+  <li><strong>持久化</strong>：<code>pickle.dump({"docs":...})</code> 只存原始 docs，重启后第一次 query 触发重建。</li>
+</ul>
+
+<h2>关键风险 / 易踩坑</h2>
+<table>
+<tr><th>环节</th><th>坑</th><th>项目里的对策</th></tr>
+<tr><td>解析</td><td>PDF 扫描件无文本层、OCR 未装</td><td>返回空串 + 入库时校验「清洗后为空」直接 400</td></tr>
+<tr><td>清洗</td><td>占位符被二次清洗抹掉（破坏幂等）</td><td><code>_RE_HTML_TAG</code> 负向先行断言保留 <code>&lt;URL&gt;/&lt;EMAIL&gt;</code></td></tr>
+<tr><td>切分</td><td>overlap≥size 导致循环不收敛</td><td>自动退回 <code>size//4</code></td></tr>
+<tr><td>向量写入</td><td>metadata 含 list/None 让 upsert 崩</td><td><code>sanitize_metadata</code> 在上游统一归一</td></tr>
+<tr><td>BM25</td><td>每次上传都重建索引 CPU 爆炸</td><td>dirty 惰性重建 + 锁串行化</td></tr>
+</table>
+
+<h2>怎么验证这条链路</h2>
+<pre># 单元测试（不依赖 chromadb/torch）
+cd backend && python -m pytest -v --ignore=tests/test_integration_retrieval.py
+# 集成测试（fake 路径跑通 解析→清洗→切分→向量/BM25→召回）
+cd backend && UNIKB_FAKE_EMBEDDING=1 python -m pytest -v tests/test_integration_retrieval.py
+# 或本地起服务后 POST 一个文档到 /api/v1/documents/upload</pre>
+<p>关键测试文件：<code>tests/test_cleaner.py</code>（清洗正则）、<code>tests/test_integration_retrieval.py</code>（全链路）。</p>
+</body>
+</html>

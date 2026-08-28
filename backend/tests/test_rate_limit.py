@@ -238,3 +238,65 @@ def test_http_chat_quota_isolated_per_user(monkeypatch):
         headers={"Authorization": f"Bearer {token_b}"},
     )
     assert r.status_code == 200
+
+# ---------- 内存增长抑制 ----------
+
+def test_login_buckets_are_reclaimed_when_scale_grows():
+    """大量随机的 (ip, username) 组合不应让桶 dict 无界增长.
+
+    登录失败桶按 (ip, username) 建键, 撞库攻击会灌进海量 key; 每个 key 即使
+    只剩空 deque 也永不释放, 最终打满内存. 规模越过阈值后应触发清理.
+    """
+    rl_mod.reset_for_tests()
+    rl_mod.set_enabled(True)
+    try:
+        # 灌入远超阈值的组合 (每个只失败一次, 不触发锁定)
+        n = rl_mod._GC_THRESHOLD + 50
+        for i in range(n):
+            rl_mod.record_login_failure(f"user{i}", f"10.0.0.{i % 250}")
+        # 留一个"活跃"的桶, 清理不应把它一起干掉
+        rl_mod.record_login_failure("active_user", "10.0.0.1")
+
+        assert rl_mod.check_login_failure("active_user", "10.0.0.1").allowed is True
+        assert len(rl_mod._FAIL_WINDOW) < n, (
+            f"过期/空桶没有被回收: {len(rl_mod._FAIL_WINDOW)} 个桶 (灌入 {n} 个)"
+        )
+        assert len(rl_mod._FAIL_WINDOW) <= rl_mod._GC_THRESHOLD, (
+            f"规模未收敛到阈值内: {len(rl_mod._FAIL_WINDOW)}"
+        )
+        # LRU 语义: 刚访问过的桶必须留下, 被淘汰的应是那些再没碰过的组合.
+        assert rl_mod._bucket_key("login", "10.0.0.1|active_user") in rl_mod._FAIL_WINDOW
+    finally:
+        rl_mod.reset_for_tests()
+
+
+def test_expired_login_locks_are_reclaimed():
+    """已过期的锁定时间戳应被清理, 而不是永远占着内存."""
+    rl_mod.reset_for_tests()
+    rl_mod.set_enabled(True)
+    try:
+        for i in range(rl_mod._GC_THRESHOLD + 50):
+            key = rl_mod._bucket_key("login", f"10.0.0.{i % 250}|u{i}")
+            rl_mod._FAIL_LOCK[key] = rl_mod._now() - 1.0  # 全部已过期
+        rl_mod.check_login_failure("someone", "10.0.0.9")
+        assert len(rl_mod._FAIL_LOCK) == 0, "过期锁未清理"
+    finally:
+        rl_mod.reset_for_tests()
+
+
+def test_chat_buckets_are_reclaimed_when_scale_grows():
+    """chat 配额桶同样不应无界增长."""
+    rl_mod.reset_for_tests()
+    rl_mod.set_enabled(True)
+    try:
+        n = rl_mod._GC_THRESHOLD + 50
+        for i in range(n):
+            rl_mod.check_chat_quota(f"user{i}", "10.0.0.1")
+        rl_mod.check_chat_quota("keeper", "10.0.0.1")
+        assert len(rl_mod._CHAT_BUCKET) < n, (
+            f"chat 桶未回收: {len(rl_mod._CHAT_BUCKET)} (灌入 {n})"
+        )
+        # 保留下来的活跃桶仍能正常限流
+        assert rl_mod.check_chat_quota("keeper", "10.0.0.1").allowed is True
+    finally:
+        rl_mod.reset_for_tests()

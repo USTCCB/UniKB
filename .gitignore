@@ -33,3 +33,14 @@ backend/data/
 
 # 本地 UI 预览截图（本地排错用，不进版本库）
 ui_preview/
+
+# 测试覆盖率数据（本地产物，不是源码）
+.coverage
+.coverage.*
+htmlcov/
+
+# 个人求职/面试材料（与 UniKB 项目无关，且本仓库是公开的，不进版本库）
+outputs/internship_detailed.html
+outputs/interview_qa_detailed.html
+outputs/interview_self_intro_qa.html
+outputs/jd_interview_prep.html

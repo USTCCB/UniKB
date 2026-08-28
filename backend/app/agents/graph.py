@@ -21,6 +21,7 @@ Reviewer 节点会以显式条件边判定 pass / retry:
 from __future__ import annotations
 import json
 import re
+from functools import lru_cache
 from typing import Annotated, List, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -28,6 +29,7 @@ from langgraph.graph import END, StateGraph
 
 from app.agents.llm_router import get_llm
 from app.agents.tools import build_tools
+from app.core.config import settings
 
 
 # 最大 reviewer 回环次数 (这是 retry 总数, 含第 0 次首跑). 超过强制结束.
@@ -148,6 +150,7 @@ _PLANNER_BLOCK_RE = re.compile(r"\{[^{}]*\"needs_calculator\"[^{}]*\}", re.DOTAL
 
 def _parse_planner_decision(raw: str) -> dict:
     """解析 Planner 输出: {"needs_calculator", "needs_retrieval", "needs_date", "keywords"}.
+
 
     容错策略同 _parse_reviewer_decision:
     1. 整体 json.loads.
@@ -290,7 +293,9 @@ def retriever_node(state):
         hybrid = tool_map.get("hybrid_search")
         if hybrid is not None:
             keywords = (decision.get("keywords") or state["messages"][-1].content)[:512]
-            res = hybrid.invoke({"query": keywords, "top_k": 5})
+            # 用配置的 top_k_final 而不是写死 5, 否则 RAG 主链路调了参数、
+            # Agent 链路依旧固定召回 5 条, 两条路径行为不一致.
+            res = hybrid.invoke({"query": keywords, "top_k": settings.top_k_final})
             parts.append(res)
             snippet = res[:500] if isinstance(res, str) else str(res)[:500]
             state["trace"] = _append_trace(state, "retriever", snippet)
@@ -315,8 +320,18 @@ def coder_node(state):
 
 
 def reviewer_node(state):
-    """Reviewer 节点: 解析 JSON 决策, 写到 trace, 但不直接重写 -- 是否回到 retriever
-    由 `route_review` 这条 conditional_edge 决定, 真正的回环在图结构里."""
+    """Reviewer 节点: 解析 JSON 决策, 递增 retry_count, 写到 trace.
+
+    关键: **retry 计数必须在节点里递增**, 不能放在 `route_review` 里.
+
+    LangGraph 只持久化"节点返回值"构成的 state delta; conditional edge (branch)
+    函数对 state 的就地修改属于未定义行为, 不会被写回 checkpoint. 之前把
+    `state["retry_count"] = retries + 1` 写在 route_review 里, 单测直接调函数能
+    看到 dict 被改, 但真实图执行中该写入被丢弃 -> retry_count 恒为 0 ->
+    `MAX_REVIEWER_RETRIES` 判据永远不成立 -> Reviewer 一旦持续判 false 就会
+    无限回环, 直到 LangGraph 的 recursion_limit 熔断 (实测 reviewer 被调用 13 次,
+    一次请求烧掉 26+ 次 LLM 调用后抛 500).
+    """
     llm = get_llm()
     user_q = state["messages"][-1].content
     draft = state.get("draft", "")
@@ -325,15 +340,29 @@ def reviewer_node(state):
     out = llm.invoke(msgs)
     raw = out.content if hasattr(out, "content") else str(out)
     decision = _parse_reviewer_decision(raw)
-    state["final"] = draft  # 最终输出默认等于 draft, 由 route_review 决定要不要回到 retriever
+
+    passed = bool(decision.get("pass"))
+    retries = int(state.get("retry_count", 0) or 0)
+    if not passed:
+        retries += 1
+    state["retry_count"] = retries
+    # 最终输出默认等于 draft, 由 route_review 决定要不要回到 retriever.
+    state["final"] = draft
     state["last_reviewer_reason"] = decision.get("reason", "")
+
+    # 重试次数耗尽且仍未通过: 把理由拼进 final, 让用户看得见.
+    # 这段同样必须在节点内完成, 写在 edge 里的版本会被丢弃.
+    if not passed and retries >= MAX_REVIEWER_RETRIES:
+        reason = decision.get("reason") or "reviewer reached max retries"
+        state["final"] = (draft + "\n\n[reviewer-retry-exhausted] " + reason).strip()
+
     # trace 同时记录 raw + parsed, 方便后续审计 LLM 决策是否被 parse.
     state["trace"] = _append_trace(
         state, "reviewer",
         {
             "raw": raw,
             "decision": decision,
-            "retry_count": state.get("retry_count", 0),
+            "retry_count": retries,
         },
     )
     return state
@@ -343,10 +372,13 @@ def route_review(state) -> str:
     """Conditional edge: 返回 "pass" / "retry" 两个标签, 由 add_conditional_edges 的
     path_map 映射到目标节点 (END / "retriever").
 
+    **纯函数**: 只读 state, 不做任何写操作 -- branch 函数的副作用不会落盘,
+    在这里改 state 是无效的 (见 reviewer_node 的 docstring). retry_count 已由
+    reviewer_node 递增并持久化为 state delta.
+
     - pass=True 或 reviewer 决策缺失: 返回 "pass" -> END.
-    - pass=False 且 retry_count < MAX_REVIEWER_RETRIES: 返回 "retry" -> "retriever",
-      把 retry_count+1 写回 state 后回到 retriever 重新检索.
-    - 超过阈值: 返回 "pass" -> END, 同时把 reason 拼到 final, 防止死循环.
+    - pass=False 且 retry_count < MAX_REVIEWER_RETRIES: 返回 "retry" -> "retriever".
+    - 超过阈值: 返回 "pass" -> END (final 上的 exhausted 标记由 reviewer_node 写入).
     """
     trace = state.get("trace") or []
     decision = None
@@ -357,21 +389,70 @@ def route_review(state) -> str:
     if not decision:
         # 拿不到 reviewer 决策, 安全起见结束.
         return "pass"
-    retries = int(state.get("retry_count", 0) or 0)
     if decision.get("pass"):
         return "pass"
-    if retries >= MAX_REVIEWER_RETRIES:
-        # 强制结束 -- 把理由留在 final 给用户能看到.
-        reason = decision.get("reason") or "reviewer reached max retries"
-        prev = state.get("final") or ""
-        state["final"] = (prev + "\n\n[reviewer-retry-exhausted] " + reason).strip()
+    if int(state.get("retry_count", 0) or 0) >= MAX_REVIEWER_RETRIES:
         return "pass"
-    # retry: 通过 invoke 时 reducer 把 retry_count+1 写回 state.
-    state["retry_count"] = retries + 1
     return "retry"
 
 
+def new_agent_state(question: str, kb_id: str = "default") -> AgentState:
+    """构造一次 agent 运行的初始 state.
+
+    抽成工厂是为了消除调用点上的复制粘贴 (chat 两处 + pipeline 一处各写了一遍
+    这个 9 键 dict)。TypedDict 不提供运行时默认值, 少一个键 LangGraph 就会在
+    节点读 `state["xxx"]` 时抛 KeyError —— 新增 state 字段时如果漏改某个调用点,
+    只有在真正跑到那条链路时才会炸。集中在工厂里, 改一次即可。
+
+    Args:
+        question: 用户问题, 包成 HumanMessage 放进 messages.
+        kb_id: 目标知识库; 必须显式传, 否则 retriever_node 会静默走 "default",
+               架空私有 kb 的 ACL (P0-2 的历史 bug).
+    """
+    return AgentState(
+        messages=[HumanMessage(content=question)],
+        kb_id=kb_id or "default",
+        plan="",
+        retrieved="",
+        draft="",
+        final="",
+        trace=[],
+        retry_count=0,
+        last_reviewer_reason="",
+    )
+
+
 def build_agent_graph():
+    """获取编译好的 agent 图 (进程内复用, 不重复编译).
+
+    为什么可以缓存:
+        图的结构完全静态 —— 节点函数、边、条件边都是模块级常量, 不依赖任何
+        请求参数; 一次运行的全部可变数据都通过 `invoke(state)` / `stream(state)`
+        传入。编译产物 (Pregel) 本身是不可变的计算图描述, 并发 invoke 之间
+        不共享可变状态, 所以跨请求复用是安全的。
+
+    为什么要缓存:
+        `StateGraph.compile()` 会做 schema 校验、channel 构建、节点/边注册,
+        虽然远不如加载一个 CrossEncoder 昂贵, 但它跟请求量成正比地重复发生,
+        且拿不到任何新信息 —— 属于纯浪费。原先 chat / chat_stream / pipeline
+        三个调用点每次请求各编译一次。
+
+    保留成 (而不是直接导出 `_compile_agent_graph`) 的理由:
+        测试需要 monkeypatch 整个函数替换成 fake graph
+        (见 tests/test_integration_retrieval.py::test_run_rag_agent_mode_invokes_graph)。
+
+    注意 (演进约束):
+        一旦给这张图接上 checkpointer (MemorySaver / SqliteSaver) 做多轮记忆,
+        编译产物就会持有会话状态, 共享实例会造成**跨用户会话串扰**。届时必须
+        改成 per-session 编译, 或改走 LangGraph 官方的 thread_id 隔离。现阶段
+        无 checkpointer, 共享是安全的。
+    """
+    return _compile_agent_graph()
+
+
+@lru_cache(maxsize=1)
+def _compile_agent_graph():
+    """真正建图 + compile 的地方, 被 `build_agent_graph` 缓存包装."""
     g = StateGraph(AgentState)
     g.add_node("planner", planner_node)
     g.add_node("retriever", retriever_node)
@@ -389,3 +470,13 @@ def build_agent_graph():
         {"retry": "retriever", "pass": END},
     )
     return g.compile()
+
+
+def reset_agent_graph_cache() -> None:
+    """仅供测试: 让下一次 build_agent_graph() 重新编译.
+
+    用于给节点函数打 monkeypatch 之后强制重建图 (已编译的图持有的是编译那一刻
+    的函数对象引用, patch 模块属性不会影响已编译的图 —— 注意 `build_tools`
+    是个例外, 它在 retriever_node 函数体内按名字查找, patch 后即时生效)。
+    """
+    _compile_agent_graph.cache_clear()

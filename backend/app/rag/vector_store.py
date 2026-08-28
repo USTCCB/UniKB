@@ -22,7 +22,8 @@ def sanitize_metadata(meta: Optional[dict]) -> dict:
     - list/tuple/set -> 逗号拼接的字符串 (保留可读性, 便于 where 做 LIKE 式过滤)
     - dict/其它对象  -> str()
     - None           -> 丢弃 (Chroma 不接受 None)
-    - bool 必须在 int 之前判断 (bool 是 int 的子类, 但两者 Chroma 都支持, 无所谓顺序)
+    - 顺序说明: bool 是 int 的子类, 因此会被前面的 int 分支先匹配; 二者 Chroma
+      都支持, 这里的排列顺序其实无关紧要 (按 str/int/float/bool 仅为可读性).
     """
     if not meta:
         return {}

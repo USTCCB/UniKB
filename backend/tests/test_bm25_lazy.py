@@ -182,3 +182,42 @@ def test_query_keeps_returning_after_rebuild(store):
         hits = store.query("text")
         ids = {h["id"] for h in hits}
         assert f"r{round_i}" in ids
+
+
+def test_concurrent_query_with_delete_does_not_raise_indexerror(store):
+    """Regression: query() 与 delete() 并发时不应抛 IndexError.
+
+    旧实现在 query() 里用 `self.docs[idx]` 取回文档, 而 idx 来自 _bm25 建立索引
+    时那份语料的下标. 若此刻另一个线程 delete() 把 self.docs 截短, idx 就越界.
+    修复方式是在 query() 里对 docs 取局部快照并按两者较小长度收敛.
+    """
+    n = 400
+    _add(store, [f"d{i}" for i in range(n)], [f"关键词 文档 {i}" for i in range(n)])
+    store.query("关键词")  # 先建好索引
+
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def _query_loop():
+        while not stop.is_set():
+            try:
+                store.query("关键词", top_k=10)
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+                return
+
+    def _delete_loop():
+        # 反复删除尾部文档, 制造 docs 长度变化
+        for i in range(n - 1, 0, -1):
+            store.delete([f"d{i}"])
+        stop.set()
+
+    qt = threading.Thread(target=_query_loop, daemon=True)
+    dt = threading.Thread(target=_delete_loop, daemon=True)
+    qt.start()
+    dt.start()
+    dt.join(timeout=30)
+    stop.set()
+    qt.join(timeout=30)
+
+    assert not errors, f"并发 query/delete 抛异常: {errors[:3]}"

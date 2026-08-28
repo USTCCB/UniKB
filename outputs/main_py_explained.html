@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>main.py 逐段详解 · UniKB 入口</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --border:#30363d;
+    --text:#c9d1d9; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --red:#f85149; --purple:#bc8cff; --code:#0d1117; }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.65;font-size:15px;}
+  .wrap{max-width:1080px;margin:0 auto;padding:30px 24px 70px;}
+  h1{font-size:27px;margin:0 0 4px;color:#fff;}
+  h2{font-size:21px;margin:38px 0 12px;color:#fff;border-left:4px solid var(--accent);padding-left:12px;}
+  h3{font-size:16px;margin:22px 0 6px;color:var(--accent);}
+  p{margin:9px 0;}
+  .sub{color:var(--muted);margin-bottom:6px;}
+  code{background:var(--code);border:1px solid var(--border);border-radius:4px;
+    padding:1px 6px;font-family:"SFMono-Regular",Consolas,monospace;font-size:13px;color:#e3b341;}
+  pre{background:var(--code);border:1px solid var(--border);border-radius:8px;
+    padding:14px 16px;overflow:auto;font-size:13px;line-height:1.5;}
+  pre code{background:none;border:none;padding:0;color:#c9d1d9;}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin:14px 0;}
+  .concept{background:var(--panel2);border:1px solid var(--border);border-left:4px solid var(--purple);
+    border-radius:8px;padding:12px 16px;margin:10px 0;}
+  .concept b{color:var(--purple);}
+  .seg{background:var(--panel);border:1px solid var(--border);border-radius:10px;margin:18px 0;overflow:hidden;}
+  .seg .cap{background:var(--panel2);padding:9px 16px;font-size:13px;color:var(--muted);
+    border-bottom:1px solid var(--border);font-family:Consolas,monospace;}
+  .seg .cap .why{color:var(--green);}
+  .seg .body{padding:6px 16px 14px;}
+  .note{background:var(--panel2);border:1px dashed var(--border);border-radius:8px;padding:10px 14px;margin:10px 0;font-size:13px;color:var(--muted);}
+  .takeaway{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--green);
+    border-radius:8px;padding:14px 18px;margin:18px 0;}
+  .takeaway b{color:var(--green);}
+  ul{margin:8px 0 8px 4px;padding-left:20px;} li{margin:5px 0;}
+  .mut{color:var(--muted);}
+  svg{display:block;max-width:100%;height:auto;margin:8px auto;}
+  .legend{font-size:12px;color:var(--muted);text-align:center;margin-top:4px;}
+  footer{margin-top:50px;color:var(--muted);font-size:12px;border-top:1px solid var(--border);padding-top:14px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>main.py 逐段详解</h1>
+<p class="sub">UniKB 后端的总开关 —— 它不写业务逻辑，只做三件事：<b>校验启动安全 → 挂中间件 → 把 5 个 router 接上来</b></p>
+
+<div class="takeaway">
+<b>一句话：</b> 这个文件就是 FastAPI 的"装配车间"。你把零件（5 个路由模块 + 2 个中间件 + 启动逻辑）在这里组装成一台能跑的 Web 服务。它本身几乎没有"业务代码"，所以看不懂很正常——它的价值在"接线"，不在"算东西"。
+</div>
+
+<!-- ============ 4 个前置概念 ============ -->
+<h2>一、先懂 4 个必须先知道的概念</h2>
+
+<div class="concept"><b>① Router（路由模块）</b>　一个文件 = 一组相关的 HTTP 接口。例如 <code>documents.py</code> 里定义了一个 <code>router = APIRouter()</code>，里面用 <code>@router.post("/documents/upload")</code> 声明"上传接口"。本文件的 <code>include_router(...)</code> 就是把这些零件拧到主 app 上。</div>
+
+<div class="concept"><b>② Middleware（中间件）</b>　包裹在 app 外层的"洋葱皮"。<u>每一个请求进来、每一个响应出去，都要穿过所有中间件</u>。常用来做跨切的事：跨域(CORS)、加安全头、记日志。本文件挂了 2 个中间件。</div>
+
+<div class="concept"><b>③ Lifespan（生命周期）</b>　应用"启动那一刻"和"关闭那一刻"执行的逻辑（替代老式的 <code>@app.on_event("startup")</code>）。本文件用它来：启动前校验安全 + 建表，关闭时打日志。</div>
+
+<div class="concept"><b>④ ASGI / scope·receive·send</b>　FastAPI 底层是 ASGI 异步标准。一个请求被表示为 <code>scope</code>（环境信息字典，含 type=http/websocket）、<code>receive</code>（读请求体）、<code>send</code>（发响应）。<u>中间件本质上就是一个 <code>(scope, receive, send)</code> 形式的函数</u>——理解这点，下面那个看似吓人的 <code>SecurityHeadersMiddleware</code> 就不难了。</div>
+
+<!-- 洋葱图 -->
+<svg viewBox="0 0 680 230" xmlns="http://www.w3.org/2000/svg" font-family="monospace">
+  <defs><marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#8b949e"/></marker></defs>
+  <rect x="40" y="20" width="600" height="190" rx="14" fill="#161b22" stroke="#8b949e" stroke-width="2"/>
+  <text x="300" y="14" fill="#8b949e" font-size="12" text-anchor="middle">请求方向 →   响应方向 ←（洋葱模型，双向都要过）</text>
+  <rect x="90" y="45" width="500" height="140" rx="12" fill="#1c2230" stroke="#58a6ff" stroke-width="2"/>
+  <rect x="140" y="68" width="400" height="94" rx="10" fill="#161b22" stroke="#3fb950" stroke-width="2"/>
+  <rect x="190" y="90" width="300" height="50" rx="8" fill="#0d1117" stroke="#bc8cff" stroke-width="2"/>
+  <text x="340" y="119" fill="#bc8cff" font-size="13" text-anchor="middle">5 个 router（真正的接口）</text>
+  <text x="340" y="83" fill="#3fb950" font-size="12" text-anchor="middle">SecurityHeadersMiddleware</text>
+  <text x="340" y="38" fill="#58a6ff" font-size="12" text-anchor="middle">CORSMiddleware</text>
+  <text x="340" y="215" fill="#8b949e" font-size="12" text-anchor="middle">最外层 CORS → 内层 SecurityHeaders → 核心 router；响应原路返回逐层加上各自的处理</text>
+</svg>
+<p class="legend">图 1 · 中间件洋葱模型（本文件挂了 2 层皮）</p>
+
+<!-- ============ 逐段 ============ -->
+<h2>二、逐段过代码</h2>
+
+<!-- 段1 导入 -->
+<div class="seg">
+  <div class="cap">第 1–16 行 · 模块说明 + 导入 <span class="why">为什么</span></div>
+  <div class="body">
+<pre><code>"""FastAPI application entry."""
+from __future__ import annotations          # ① 延迟类型注解求值
+from contextlib import asynccontextmanager   # ② 把异步函数变成"上下文管理器"
+from fastapi import FastAPI, Request        # ③ 核心类 + 请求对象
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from app import __version__                 # ④ 取版本号(在 app/__init__.py)
+from app.api import auth, chat, documents, health, history  # ⑤ 5 个路由模块
+from app.core.config import get_settings    # ⑥ 实时读配置
+from app.core.logging import logger
+from app.core.security import InsecureJWTConfigError, validate_production_security
+from app.db import create_tables            # ⑦ 启动时建表</code></pre>
+    <ul>
+      <li><b>① <code>from __future__ import annotations</code></b>：让类型注解（如 <code>list[str]</code>）在运行时不被立即求值，避免循环导入、兼容老语法。你写注解时更自由，FastAPI 拿去生成文档用。</li>
+      <li><b>② <code>asynccontextmanager</code></b>：下面 <code>lifespan</code> 要用它，把"启动→运行→关闭"包成一个可进入/退出的上下文。</li>
+      <li><b>⑤ 那 5 个 import</b>：注意导入的是<b>模块</b>不是函数。每个模块内部自己定义了 <code>router</code>，本文件后面用 <code>include_router</code> 把它们挂上来。</li>
+      <li><b>没用到的 <code>Request</code> / <code>Response</code></b>：这里 import 了但本文件没直接用到——属于"顺手导入的备用件"，不影响理解。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 段2 CORS 解析 -->
+<div class="seg">
+  <div class="cap">第 18–31 行 · <code>_parse_cors_origins()</code> <span class="why">为什么</span></div>
+  <div class="body">
+<pre><code>def _parse_cors_origins(raw: str) -> list[str]:
+    """解析 CORS 白名单: 支持逗号分隔字符串或 JSON 数组."""
+    s = (raw or "").strip()
+    if not s:
+        return []
+    if s.startswith("["):
+        try:
+            import json as _json
+            parsed = _json.loads(s)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            return []
+    return [x.strip() for x in s.split(",") if x.strip()]</code></pre>
+    <p class="mut">CORS = 跨域资源共享。浏览器出于安全，禁止前端（比如跑在 <code>localhost:3000</code> 的网页）随意调另一个域名（<code>localhost:8000</code>）的接口，除非服务端在响应头里明确"允许这个来源"。</p>
+    <ul>
+      <li>这个函数把配置里的 <code>CORS_ALLOWED_ORIGINS</code> 字符串解析成"允许的域名列表"。</li>
+      <li>支持两种写法：<code>"http://a.com,http://b.com"</code>（逗号分隔），或 <code>["http://a.com","http://b.com"]</code>（JSON 数组）。</li>
+      <li>空字符串 / 解析失败 → 返回空列表（即"不允许任何跨域"，最安全）。</li>
+      <li><b>为什么单独写个函数</b>：FastAPI 的 CORS 中间件只认"列表"，但 env 变量只能是字符串，所以这里做一个"字符串→列表"的转换并兜底。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 段3 lifespan -->
+<div class="seg">
+  <div class="cap">第 34–50 行 · <code>lifespan()</code> 启动/关闭逻辑 <span class="why">为什么</span></div>
+  <div class="body">
+<pre><code>@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 通过 get_settings() 实时读取 (而不是模块级缓存), 这样部署时改 env
+    # 也能正确触发 fail-fast.
+    cfg = get_settings()
+    try:
+        validate_production_security(cfg)
+    except InsecureJWTConfigError as e:
+        logger.critical(f"Refusing to start: {e}")
+        raise
+
+    # P2-12: 启动时创建用户表 (SQLite 持久化 _USERS 替代内存 dict)
+    create_tables()
+
+    logger.info(f"UniKB v{__version__} starting... env={cfg.app_env}")
+    yield                                  # ← 应用在这里正式开始对外服务
+    logger.info("UniKB shutting down.")</code></pre>
+    <ul>
+      <li><b><code>yield</code> 是分水岭</b>：yield 之前的代码 = 启动阶段（应用还没开始接客）；yield 之后 = 关闭阶段（应用已停止接客，只做收尾）。</li>
+      <li><b><code>get_settings()</code> 实时读</b>：不是模块加载时存一份缓存，而是每次调用现读 env。注释点明目的——部署改了环境变量，<u>下次启动</u>能正确生效 / 触发 fail-fast。</li>
+      <li><b><code>validate_production_security(cfg)</code></b>：生产环境安全检查。如果发现 JWT 用了弱密钥 / 默认密钥，抛 <code>InsecureJWTConfigError</code> → <code>raise</code> 让整个进程<b>拒绝启动</b>（fail-fast，宁可起不来也不带病上线）。这是安全底线。</li>
+      <li><b><code>create_tables()</code></b>：启动时用 SQLAlchemy 建好 User / Document / Chunk / Message 等表（SQLite 文件）。首次运行才有实质建表，之后幂等。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 段4 安全头中间件 -->
+<div class="seg">
+  <div class="cap">第 53–90 行 · <code>SecurityHeadersMiddleware</code> <span class="why">为什么</span></div>
+  <div class="body">
+<pre><code>class SecurityHeadersMiddleware:
+    """统一安全响应头 (P2-11: HttpOnly cookie 存 JWT 时仍需 CSP 兜底)."""
+    def __init__(self, app):
+        self.app = app                      # 被包裹的下一层 app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":        # 非 HTTP(如 websocket) 直接放行
+            await self.app(scope, receive, send)
+            return
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                headers = message.get("headers") or []
+                headers.append((b"x-content-type-options", b"nosniff"))   # 防 MIME 嗅探
+                headers.append((b"x-frame-options", b"DENY"))             # 防点击劫持
+                headers.append((b"x-xss-protection", b"1; mode=block"))   # 老浏览器 XSS 过滤
+                cfg = get_settings()
+                if cfg.app_env == "prod":
+                    headers.append((b"strict-transport-security",         # 仅 prod: 强制 HTTPS
+                                    b"max-age=31536000; includeSubDomains"))
+                headers.append((b"content-security-policy",              # CSP: 限制脚本来源
+                                b"default-src 'self'; script-src 'self' 'unsafe-eval'; ..."))
+                headers.append((b"referrer-policy",                      # 限制 referer 泄漏
+                                b"strict-origin-when-cross-origin"))
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, _send)   # 把"改装过的 send"传给下一层</code></pre>
+    <ul>
+      <li><b>这是个 ASGI 中间件</b>：实现 <code>__call__(scope, receive, send)</code> 就是 ASGI 接口（呼应前面概念④）。</li>
+      <li><b>它的唯一目的</b>：在每个 HTTP <u>响应</u>出发前，偷偷塞进一堆安全响应头。自己不处理业务，纯"加头"。</li>
+      <li><b>关键技巧 —— 包装 <code>send</code></b>：它不改 <code>receive</code>（请求体照常），而是造了一个 <code>_send</code> 函数替换掉原始的 <code>send</code>。当内层 app 要发响应时，走的是 <code>_send</code>，于是有机会在 <code>http.response.start</code> 这一步把安全头插进去，再转交真正的 <code>send</code>。这是 ASGI 中间件的经典写法。</li>
+      <li><b>各头的含义</b>：nosniff（禁止浏览器猜测文件类型）、X-Frame-Options DENY（不允许被 iframe 嵌套，防点击劫持）、XSS-Protection（老浏览器兜底）、HSTS（仅生产，强制 HTTPS）、CSP（限制脚本只能来自同源，降低 XSS 危害）、Referrer-Policy（减少 referer 泄漏）。</li>
+      <li><b>为什么 JWT 用 HttpOnly cookie 还要 CSP</b>：cookie 虽防 JS 读取，但 XSS 仍能读页面内容，所以再加 CSP 限制脚本来源做纵深防御。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 段5 创建 app + 挂中间件 -->
+<div class="seg">
+  <div class="cap">第 93–112 行 · 创建 app 实例 + 挂中间件 <span class="why">为什么</span></div>
+  <div class="body">
+<pre><code>app = FastAPI(
+    title="UniKB - 通用企业级 RAG 知识库平台",
+    description="Multi-Agent + MCP + Hybrid Search + Full-Stack",
+    version=__version__,
+    lifespan=lifespan,                      # ← 把上面的启动/关闭逻辑接进来
+)
+
+# 安全: 严禁 allow_origins=["*"] 与 allow_credentials=True 同开
+_cors_origins = _parse_cors_origins(get_settings().cors_allowed_origins)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,           # 严格白名单
+    allow_credentials=True,                # 允许带 cookie(登录态)
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.add_middleware(SecurityHeadersMiddleware)   # 挂第二层皮</code></pre>
+    <ul>
+      <li><b><code>app = FastAPI(...)</code></b>：创建真正的应用实例，<code>lifespan=lifespan</code> 把启动逻辑接上。这个 <code>app</code> 就是后面 <code>uvicorn.run("app.main:app")</code> 要启动的那个对象。</li>
+      <li><b>CORS 的"安全红线"</b>：注释特意强调——<u>绝不能同时</u> <code>allow_origins=["*"]</code> + <code>allow_credentials=True</code>。因为"允许所有来源 + 允许带凭证(cookie)"在规范上是矛盾的、且会被浏览器/CSP 视为危险配置。所以这里用白名单 <code>_cors_origins</code>，而不是 <code>"*"</code>。</li>
+      <li><b><code>add_middleware</code> 顺序</b>：后加的先执行（栈式）。这里先加 CORS、再加 SecurityHeaders，洋葱图里 CORS 在最外层。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 段6 挂 router -->
+<div class="seg">
+  <div class="cap">第 114–118 行 · <code>include_router</code> 挂载接口 <span class="why">为什么</span></div>
+  <div class="body">
+<pre><code>app.include_router(health.router)
+app.include_router(auth.router)
+app.include_router(documents.router)
+app.include_router(chat.router)
+app.include_router(history.router)</code></pre>
+    <ul>
+      <li>把前面 import 的 5 个模块各自的 <code>router</code> 挂到主 app 上。挂完之后，这些模块里声明的所有端点（<code>/auth/login</code>、<code>/documents/upload</code>、<code>/chat/stream</code> 等）才真正对外可用。</li>
+      <li>顺序无关紧要（不会再包裹一层），主要是为了和 <code>main.py</code> 顶部的 import 顺序对应、好读。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 段7 启动 -->
+<div class="seg">
+  <div class="cap">第 121–131 行 · <code>if __name__ == "__main__"</code> 直接运行 <span class="why">为什么</span></div>
+  <div class="body">
+<pre><code>if __name__ == "__main__":
+    import uvicorn
+    from app.core.config import settings
+    uvicorn.run(
+        "app.main:app",                    # 告诉 uvicorn 去哪找 app 实例
+        host=settings.app_host,
+        port=settings.app_port,
+        reload=(settings.app_env == "dev"),# 开发环境自动热重载
+    )</code></pre>
+    <ul>
+      <li>这段只在"直接运行 <code>python app/main.py</code>"时生效（被当模块 import 时不跑）。</li>
+      <li>实际部署更常用 <code>start_unikb.bat</code> / docker 里的 <code>uvicorn</code> 命令；这里是个方便的本地入口。</li>
+      <li><code>reload=True</code> 仅在 dev 开，改代码自动重启，生产必须关（性能 + 稳定）。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ============ 启动流程 ============ -->
+<h2>三、一次启动的时间线</h2>
+<svg viewBox="0 0 680 200" xmlns="http://www.w3.org/2000/svg" font-family="monospace">
+  <defs><marker id="t" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#3fb950"/></marker></defs>
+  <g font-size="11.5" fill="#c9d1d9">
+    <rect x="10" y="80" width="110" height="40" rx="6" fill="#1c2230" stroke="#58a6ff"/><text x="20" y="104">① import 模块</text>
+    <rect x="135" y="80" width="120" height="40" rx="6" fill="#1c2230" stroke="#58a6ff"/><text x="145" y="104">② 建 app + 挂中间件</text>
+    <rect x="270" y="80" width="120" height="40" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="280" y="104">③ lifespan 启动</text>
+    <rect x="405" y="80" width="120" height="40" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="415" y="104">④ 校验安全+建表</text>
+    <rect x="540" y="80" width="120" height="40" rx="6" fill="#1c2230" stroke="#bc8cff"/><text x="548" y="104">⑤ yield 开服</text>
+  </g>
+  <path d="M120,100 L133,100" stroke="#3fb950" stroke-width="2" marker-end="url(#t)"/>
+  <path d="M255,100 L268,100" stroke="#3fb950" stroke-width="2" marker-end="url(#t)"/>
+  <path d="M390,100 L403,100" stroke="#3fb950" stroke-width="2" marker-end="url(#t)"/>
+  <path d="M525,100 L538,100" stroke="#3fb950" stroke-width="2" marker-end="url(#t)"/>
+  <text x="10" y="55" fill="#8b949e" font-size="11">启动阶段（yield 之前）</text>
+  <rect x="10" y="140" width="650" height="36" rx="6" fill="#0d1117" stroke="#8b949e"/>
+  <text x="22" y="163" fill="#8b949e" font-size="11">⑥ 运行中：请求 → CORS 中间件 → SecurityHeaders 中间件 → 对应 router 处理 → 响应原路返回加头</text>
+  <text x="20" y="195" fill="#8b949e" font-size="11">关闭阶段（进程收到 SIGTERM）：lifespan 的 yield 之后执行 logger.info("shutting down")</text>
+</svg>
+<p class="legend">图 2 · 启动到运行的生命周期</p>
+
+<!-- ============ 记住 ============ -->
+<h2>四、你只要记住这 5 点</h2>
+<div class="takeaway">
+<ol>
+  <li><b>main.py 不写业务</b>，它是"装配车间"：把 5 个 router + 2 个中间件 + 启动逻辑拼成一台服务。</li>
+  <li><b>两个中间件</b>：CORS（解决跨域，用白名单而非 <code>*</code>）+ SecurityHeaders（给每个响应加安全头）。都是"洋葱皮"，请求进、响应出都要过。</li>
+  <li><b>lifespan 的 <code>yield</code> 是分水岭</b>：之前=启动（校验安全 + 建表），之后=关闭。</li>
+  <li><b>安全底线</b>：生产环境弱 JWT 密钥 → 直接拒绝启动（fail-fast）；CORS 严禁 <code>*</code>+credentials 同开。</li>
+  <li><b>真正的接口不在这里</b>：要看"上传/问答/登录"怎么实现，得去 <code>app/api/</code> 下那 5 个文件（已挂在 router 上）。</li>
+</ol>
+</div>
+
+<p class="mut" style="margin-top:8px">下一步：打开 <code>outputs/framework_overview.html</code> 看全局地图，或直接看 <code>outputs/stage1_ingest_deep.html</code> 这种带全量注释的业务文件。卡住就把文件名发我。</p>
+
+<footer>main.py 逐段详解 · 基于 backend/app/main.py 真实源码 · 与 framework_overview.html / stage 详解配套</footer>
+
+</div>
+</body>
+</html>

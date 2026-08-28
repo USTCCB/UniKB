@@ -55,8 +55,12 @@ class _FakeEmbedding:
 @pytest.fixture(autouse=True)
 def _clean_cache(monkeypatch, tmp_path):
     # 让 BM25Store 落到 tmp_path, 避免上一个测试的持久化文件污染下一个.
-    monkeypatch.chdir(tmp_path)
+    # 注意: BM25 的 persist 目录已改为 settings.bm25_persist_dir (绝对路径, 不随
+    # CWD 漂移), 所以光 chdir 不再起隔离作用, 必须显式覆盖该配置.
+    from app.core.config import settings
     from app.rag.retriever import reset_retriever_cache
+
+    monkeypatch.setattr(settings, "bm25_persist_dir", str(tmp_path))
     reset_retriever_cache()
     yield
     reset_retriever_cache()

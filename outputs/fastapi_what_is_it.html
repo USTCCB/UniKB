@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FastAPI 是什么 · 全面零基础讲解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --border:#30363d;
+    --text:#c9d1d9; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --red:#f85149; --purple:#bc8cff; }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.75;font-size:15.5px;}
+  .wrap{max-width:1120px;margin:0 auto;padding:30px 24px 70px;}
+  h1{font-size:27px;margin:0 0 4px;color:#fff;}
+  h2{font-size:21px;margin:36px 0 12px;color:#fff;border-left:4px solid var(--accent);padding-left:12px;}
+  h3{font-size:16.5px;margin:24px 0 6px;color:var(--accent);}
+  h4{font-size:14.5px;margin:18px 0 6px;color:var(--green);}
+  p{margin:9px 0;}
+  .sub{color:var(--muted);margin-bottom:8px;}
+  code{background:#0d1117;border:1px solid var(--border);border-radius:4px;
+    padding:1px 6px;font-family:Consolas,monospace;font-size:13px;color:#e3b341;}
+  pre{background:#0d1117;border:1px solid var(--border);border-radius:8px;
+    padding:13px 16px;overflow:auto;font-size:12.5px;line-height:1.55;}
+  pre code{background:none;border:none;padding:0;color:#c9d1d9;}
+  .metaphor{background:var(--panel2);border:1px solid var(--border);border-left:4px solid var(--amber);
+    border-radius:8px;padding:14px 18px;margin:14px 0;}
+  .metaphor .tag{display:inline-block;background:var(--amber);color:#0d1117;
+    font-size:11px;padding:1px 8px;border-radius:5px;margin-right:8px;font-weight:700;}
+  .seg{background:var(--panel);border:1px solid var(--border);border-radius:10px;margin:18px 0;overflow:hidden;}
+  .seg .cap{background:var(--panel2);padding:9px 16px;font-size:13.5px;color:var(--muted);
+    border-bottom:1px solid var(--border);font-family:Consolas,monospace;}
+  .seg .body{padding:10px 18px 16px;}
+  .note{background:var(--panel2);border:1px dashed var(--border);border-radius:8px;padding:10px 14px;margin:10px 0;font-size:13.5px;color:var(--muted);}
+  .takeaway{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--green);
+    border-radius:8px;padding:14px 18px;margin:18px 0;}
+  .takeaway b{color:var(--green);}
+  ul{margin:8px 0 8px 4px;padding-left:22px;} li{margin:5px 0;}
+  .mut{color:var(--muted);}
+  svg{display:block;max-width:100%;height:auto;margin:10px auto;}
+  .legend{font-size:12px;color:var(--muted);text-align:center;margin-top:4px;}
+  footer{margin-top:50px;color:var(--muted);font-size:12px;border-top:1px solid var(--border);padding-top:14px;}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:10px 0;}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top;}
+  th{color:var(--muted);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>FastAPI 是什么 · 全面零基础讲解</h1>
+<p class="sub">从"Web 框架是啥"讲起，对着 UniKB 项目真实代码逐段拆，看完能讲清楚 FastAPI 每个概念</p>
+
+<!-- ============ 第一问 ============ -->
+<h2>一、先懂"Web 框架"是什么</h2>
+
+<div class="metaphor">
+<span class="tag">生活类比</span>
+开一家餐厅，从零开始你要：盖房子、拉电线、装水管、装灶台、招服务员、定菜单... 太麻烦了。
+<br><br>
+<b>Web 框架</b>就是"精装修好的餐厅骨架"——它已经帮你铺好电线水管、备好灶台、雇好服务员，你只要<b>告诉它菜单（接口）</b>，它就能开张。
+<br><br>
+具体到 Web：浏览器发 HTTP 请求过来，框架帮你处理"<b>解析请求 / 路由分发 / 调你的函数 / 把返回值拼成 HTTP 响应</b>"这一堆杂活，你只写"用户问 X 我返回 Y"的业务函数就行。
+</div>
+
+<h3>没有框架 vs 有框架</h3>
+<table>
+<tr><th></th><th>不用框架（裸写 socket）</th><th>用 FastAPI</th></tr>
+<tr><td><b>代码量</b></td><td>几百行处理 HTTP 协议</td><td>3 行搞定一个接口</td></tr>
+<tr><td><b>你写啥</b></td><td>解析 HTTP 头、拆 body、拼响应... 全得自己干</td><td>只写 <code>@app.get("/x") def f(): return {...}</code></td></tr>
+<tr><td><b>并发</b></td><td>自己写多线程/多进程</td><td>框架自带异步，一个进程扛几千并发</td></tr>
+<tr><td><b>文档</b></td><td>手写</td><td>自动生成 Swagger 文档</td></tr>
+</table>
+
+<!-- ============ 第二问 ============ -->
+<h2>二、FastAPI 是什么——5 句话</h2>
+
+<div class="metaphor">
+<ol style="margin:0;">
+<li><b>FastAPI 是一个 Python Web 框架</b>，专门用来写 HTTP API 接口（后端服务）</li>
+<li><b>异步框架</b>——基于 <code>async/await</code>，一个进程能扛高并发（不像 Flask 默认同步）</li>
+<li><b>类型驱动</b>——用 Python 类型注解（<code>req: ChatRequest</code>）自动做请求校验 + 生成文档</li>
+<li><b>底层是 Starlette + Pydantic</b>：Starlette 负责 HTTP/异步，Pydantic 负责数据校验</li>
+<li><b>性能接近 Node.js / Go</b>，是 Python Web 框架里最快的之一</li>
+</ol>
+</div>
+
+<h3>和其他 Python 框架对比（面试常问）</h3>
+<table>
+<tr><th>框架</th><th>同步/异步</th><th>特点</th><th>典型场景</th></tr>
+<tr><td><b>Flask</b></td><td>同步</td><td>老牌轻量，生态成熟</td><td>小项目、传统后端</td></tr>
+<tr><td><b>Django</b></td><td>同步(有异步分支)</td><td>全家桶：ORM/Admin/Auth 都有</td><td>内容站、Admin 后台</td></tr>
+<tr><td><b>FastAPI</b></td><td>异步</td><td>类型驱动、自动文档、性能高</td><td>API 服务、AI 应用、高并发</td></tr>
+<tr><td>Tornado</td><td>异步</td><td>老牌异步，文档一般</td><td>长连接、推送</td></tr>
+</table>
+
+<div class="note">
+<b>为什么 AI 项目都爱用 FastAPI</b>：① 异步——LLM 调用是 I/O 密集（等响应），异步不阻塞；② 流式支持好——<code>StreamingResponse</code> 天然适合 SSE；③ 类型注解——AI 应用数据结构复杂，Pydantic 校验省心。
+</div>
+
+<!-- ============ 第三问 ============ -->
+<h2>三、FastAPI 的 5 个核心概念（必懂）</h2>
+
+<div class="seg">
+  <div class="cap">概念 ① · app 实例 = 餐厅本身</div>
+  <div class="body">
+<pre><code>app = FastAPI(
+    title="UniKB - 通用企业级 RAG 知识库平台",
+    version=__version__,
+    lifespan=lifespan,
+)</code></pre>
+    <p>这一行就是"开餐厅"。<code>FastAPI()</code> 创建一个应用实例，所有接口、中间件都挂在它身上。<code>title</code>/<code>version</code> 会进自动文档，<code>lifespan</code> 接启动/关闭逻辑。</p>
+    <p class="mut">项目 main.py 第 93 行。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">概念 ② · 路由装饰器 = 定义菜单</div>
+  <div class="body">
+<pre><code>@router.get("/health")
+async def health():
+    return {"status": "ok", "version": __version__}</code></pre>
+    <p>这是最核心的用法。拆开看：</p>
+    <ul>
+      <li><b><code>@router.get("/health")</code></b>：装饰器，告诉框架"当浏览器 GET 请求 <code>/health</code> 这个路径时，执行下面的函数"。相当于往菜单加一道菜</li>
+      <li><b><code>async def health()</code></b>：处理函数。可以 async 也可以普通 def</li>
+      <li><b><code>return {"status": "ok"}</code></b>：返回字典，框架自动转成 JSON 响应给浏览器</li>
+    </ul>
+    <p>其他 HTTP 方法：<code>@router.post</code>（创建）、<code>@router.put</code>（更新）、<code>@router.delete</code>（删除）。</p>
+    <p class="mut">项目 health.py 第 11 行。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">概念 ③ · 依赖注入（Depends）= 自动配料</div>
+  <div class="body">
+<pre><code>async def chat_stream(req: ChatRequest, request: Request,
+                         user: str = Depends(get_current_user)):</code></pre>
+    <p>这是 FastAPI 最强大的特性之一。拆开：</p>
+    <ul>
+      <li><b><code>req: ChatRequest</code></b>：FastAPI 自动把 POST 请求体（JSON）反序列化成 ChatRequest 对象，类型不对还会自动报错</li>
+      <li><b><code>request: Request</code></b>：原始请求对象，能拿 headers/IP 等</li>
+      <li><b><code>user = Depends(get_current_user)</code></b>：<u>依赖注入</u>——FastAPI 调这个函数前，先自动跑 <code>get_current_user()</code>，把它的返回值塞进 <code>user</code> 参数。鉴权失败 <code>get_current_user</code> 抛 401，整个请求就被拦下</li>
+    </ul>
+    <p>类比：你点菜时说"加辣"，服务员自动去拿辣椒——你不用自己跑去厨房拿。<code>Depends</code> 就是"让框架帮你自动准备参数"。</p>
+    <p class="mut">项目 chat.py 第 95 行。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">概念 ④ · APIRouter = 部门（一组接口）</div>
+  <div class="body">
+<pre><code># auth.py
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+
+@router.post("/register")
+async def register(req: RegisterRequest): ...
+
+# main.py
+app.include_router(auth.router)        # 把这个部门挂到主 app</code></pre>
+    <p>小项目所有接口写在一个文件里也行，但项目大了要分文件。<code>APIRouter</code> 就是"子路由"——一个文件定义一组相关接口（比如 auth.py 全管登录注册），然后 <code>include_router</code> 挂到主 app。</p>
+    <ul>
+      <li><b><code>prefix="/api/v1/auth"</code></b>：这个 router 下所有接口自动加前缀，所以 <code>@router.post("/register")</code> 实际路径是 <code>/api/v1/auth/register</code></li>
+      <li><b><code>tags=["auth"]</code></b>：Swagger 文档里分组用</li>
+    </ul>
+    <p>项目 5 个 router：health / auth / documents / chat / history，各管一摊。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">概念 ⑤ · 中间件 = 洋葱皮过滤器</div>
+  <div class="body">
+<pre><code>app.add_middleware(CORSMiddleware, allow_origins=_cors_origins, ...)</code></pre>
+    <p>中间件是包裹在 app 外层的"过滤器"。每个请求进来、每个响应出去，都要穿过所有中间件。常用来做横切的事：</p>
+    <ul>
+      <li><b>CORS</b>（跨域）：浏览器默认不让 localhost:3000 调 localhost:8000，CORS 中间件在响应头里声明"允许"</li>
+      <li><b>安全头</b>：项目里 <code>SecurityHeadersMiddleware</code> 给每个响应加 CSP/HSTS/nosniff</li>
+      <li><b>日志/限流/鉴权</b>：都能做成中间件</li>
+    </ul>
+    <p>项目挂了 2 个中间件：CORS + SecurityHeaders（main.py 第 103/112 行）。</p>
+  </div>
+</div>
+
+<!-- ============ 对着 main.py 走一遍 ============ -->
+<h2>四、对着 main.py 走一遍（你已看过的文件）</h2>
+
+<div class="seg">
+  <div class="cap">第 93 行 · 创建 app</div>
+  <div class="body">
+<pre><code>app = FastAPI(
+    title="UniKB - 通用企业级 RAG 知识库平台",
+    description="Multi-Agent + MCP + Hybrid Search + Full-Stack",
+    version=__version__,
+    lifespan=lifespan,      # 启动/关闭时跑啥
+)</code></pre>
+    <p>就这一行，开了"餐厅"。这些参数主要进自动 Swagger 文档（访问 <code>/docs</code> 能看到）。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 103-109 行 · 挂 CORS 中间件</div>
+  <div class="body">
+<pre><code>app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,    # 允许哪些网站跨域调
+    allow_credentials=True,         # 允许带 cookie
+    allow_methods=["*"],
+    allow_headers=["*"],
+)</code></pre>
+    <p>第一层洋葱皮。处理"前端网页跨域调接口"的安全限制。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 112 行 · 挂安全头中间件</div>
+  <div class="body">
+<pre><code>app.add_middleware(SecurityHeadersMiddleware)</code></pre>
+    <p>第二层洋葱皮。给每个响应加安全响应头（CSP/HSTS/nosniff）。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 114-118 行 · 挂 5 个 router</div>
+  <div class="body">
+<pre><code>app.include_router(health.router)       # /health 健康检查
+app.include_router(auth.router)         # /api/v1/auth/register /login /logout
+app.include_router(documents.router)    # /documents/upload 文档上传
+app.include_router(chat.router)         # /chat/stream SSE 问答
+app.include_router(history.router)      # /history 聊天历史</code></pre>
+    <p>把 5 个部门经理（router）挂上来。挂完之后，那些文件里声明的所有接口才真正对外可用。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 121-131 行 · 启动入口</div>
+  <div class="body">
+<pre><code>if __name__ == "__main__":
+    uvicorn.run("app.main:app", host=..., port=..., reload=...)</code></pre>
+    <p>FastAPI 自己不接 HTTP 请求——它是个 ASGI 应用，需要 ASGI 服务器（uvicorn）来跑。这行就是启动 uvicorn。</p>
+  </div>
+</div>
+
+<!-- ============ 一个最小例子 ============ -->
+<h2>五、一个最小可跑的 FastAPI 例子（3 行）</h2>
+<pre><code>from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/")
+async def root():
+    return {"hello": "world"}</code></pre>
+<p>保存成 <code>main.py</code>，跑 <code>uvicorn main:app --reload</code>，浏览器访问 <code>http://localhost:8000/</code> 看到 <code>{"hello":"world"}</code>，访问 <code>/docs</code> 看到自动 Swagger 文档。</p>
+
+<div class="note">
+<b>这 3 行发生了什么</b>：① <code>FastAPI()</code> 创建 app；② <code>@app.get("/")</code> 注册路由——GET 请求根路径时跑 <code>root()</code>；③ <code>return {...}</code> 框架自动转 JSON 响应。这就是 FastAPI 的全部基础。
+</div>
+
+<!-- ============ 自动文档 ============ -->
+<h2>六、FastAPI 的杀手锏：自动文档</h2>
+
+<p>FastAPI 根据你的类型注解<b>自动生成</b>两个文档：</p>
+<ul>
+  <li><b><code>/docs</code></b>：Swagger UI——可视化测试每个接口，能直接发请求试</li>
+  <li><b><code>/redoc</code></b>：ReDoc——另一种风格的文档</li>
+</ul>
+
+<pre><code>async def chat_stream(req: ChatRequest, request: Request,
+                         user: str = Depends(get_current_user)):</code></pre>
+<p>因为有 <code>req: ChatRequest</code> 这个类型注解，Swagger 文档自动显示：这个接口要什么字段、什么类型、什么约束（从 Pydantic 模型的 <code>Field(description=...)</code> 取）。你不用手写文档，改代码文档自动更新。</p>
+
+<!-- ============ 异步 ============ -->
+<h2>七、FastAPI 的"异步"到底是啥意思</h2>
+
+<div class="metaphor">
+<span class="tag">类比</span>
+<b>同步框架（Flask）</b>：餐厅只有 1 个服务员，给 A 桌点完菜<u>原地等后厨炒完</u>才去服务 B 桌。同时只能服务 1 桌。
+<br><br>
+<b>异步框架（FastAPI）</b>：服务员给 A 桌点完菜<u>先去服务 B 桌</u>，等后厨喊"A 桌菜好了"再回来端。一个服务员能同时管 100 桌。
+</div>
+
+<h3>代码上的区别</h3>
+<pre><code># 同步（Flask 风格）
+@app.get("/")
+def root():              # 普通 def
+    time.sleep(10)        # ← 阻塞! 整个服务器卡 10 秒, 别的用户全等
+    return {"ok": 1}
+
+# 异步（FastAPI 风格）
+@app.get("/")
+async def root():        # async def
+    await asyncio.sleep(10)   # ← await 期间事件循环释放, 能服务别的用户
+    return {"ok": 1}</code></pre>
+
+<div class="note">
+<b>关键铁律</b>：在 async 函数里<b>不能直接调同步阻塞代码</b>（比如 <code>time.sleep</code> / <code>requests.get</code> / LangGraph 同步实现），否则会卡死事件循环。必须用 <code>asyncio.to_thread(...)</code> 把它丢线程池——这就是项目 chat.py 那套线程桥接的根本原因。
+</div>
+
+<!-- ============ ASGI ============ -->
+<h2>八、ASGI / uvicorn / Starlette / Pydantic 关系</h2>
+
+<table>
+<tr><th>组件</th><th>是啥</th><th>项目里的体现</th></tr>
+<tr><td><b>ASGI</b></td><td>Python 异步 Web 协议标准（像 HTTP 协议的 Python 异步版）</td><td>中间件签名 <code>(scope, receive, send)</code></td></tr>
+<tr><td><b>uvicorn</b></td><td>ASGI 服务器，负责真正接 HTTP 连接 + 调 FastAPI</td><td>main.py 第 126 行 <code>uvicorn.run("app.main:app")</code></td></tr>
+<tr><td><b>Starlette</b></td><td>FastAPI 底层，提供路由/中间件/请求响应</td><td>StreamingResponse/Request/Response 都是它</td></tr>
+<tr><td><b>Pydantic</b></td><td>数据校验库，FastAPI 用它做请求/响应校验</td><td>schemas/*.py 里所有 BaseModel 子类</td></tr>
+<tr><td><b>FastAPI</b></td><td>在 Starlette 上加类型驱动 + 自动文档 + 依赖注入</td><td>整个项目</td></tr>
+</table>
+
+<div class="note">
+<b>分层关系</b>：HTTP 请求 → uvicorn 接 → Starlette 路由分发 → FastAPI 装饰器调你的函数 → Pydantic 校验请求体 → 你的函数跑 → 返回值 Pydantic 校验 → Starlette 拼响应 → uvicorn 发出去。
+</div>
+
+<!-- ============ 速记 ============ -->
+<h2>九、必背 7 点</h2>
+<div class="takeaway">
+<ol>
+  <li><b>FastAPI = Python 异步 Web 框架</b>，专写 HTTP API，基于 Starlette + Pydantic</li>
+  <li><b>5 个核心概念</b>：app 实例 / 路由装饰器（@app.get）/ Depends 依赖注入 / APIRouter 子路由 / 中间件洋葱皮</li>
+  <li><b>异步</b>：async/await，一个进程扛高并发，但 async 函数里不能直接调同步阻塞代码</li>
+  <li><b>类型驱动</b>：函数参数的类型注解自动做请求校验 + 生成 Swagger 文档（/docs）</li>
+  <li><b>StreamingResponse</b>：流式响应，SSE/WebSocket 都靠它</li>
+  <li><b>需要 ASGI 服务器跑</b>：uvicorn/hypercorn，FastAPI 自己不接 HTTP</li>
+  <li><b>项目结构</b>：main.py 创建 app + 挂中间件 + include_router 挂 5 个部门</li>
+</ol>
+</div>
+
+<p class="mut" style="margin-top:14px">面试话术："FastAPI 是 Python 异步 Web 框架，基于 Starlette + Pydantic。核心是类型驱动——函数参数的类型注解自动做请求校验和生成 Swagger 文档。异步 async/await 一个进程扛高并发，但 async 函数里不能直接调同步阻塞代码，得用 asyncio.to_thread 丢线程池。我项目里 main.py 创建 app + 挂 CORS/安全头中间件 + include_router 挂 5 个 router（health/auth/documents/chat/history）。"</p>
+
+<footer>FastAPI 是什么 · 全面零基础讲解 · 对着 UniKB 真实代码</footer>
+
+</div>
+</body>
+</html>

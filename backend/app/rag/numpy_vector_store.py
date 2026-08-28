@@ -67,8 +67,26 @@ class NumpyVectorStore:
                 f"NumpyVectorStore[{self.collection_name}] loaded {len(self._ids)} vectors from {self._path}"
             )
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"NumpyVectorStore[{self.collection_name}] load failed, starting empty: {e}")
-            self._ids, self._docs, self._metas = [], []
+            # 反序列化失败最常见的原因是 numpy / 类定义版本漂移 (典型报错:
+            # No module named 'numpy._core.numeric'). 此时若只是置空, 下一次
+            # _save() 就会用空数据覆盖原文件 -> 整个 kb 的向量永久丢失.
+            # 所以先把损坏文件旁路备份, 再以空库启动, 数据仍可事后人工恢复.
+            logger.error(
+                f"NumpyVectorStore[{self.collection_name}] load failed, starting empty: {e}"
+            )
+            self._ids, self._docs, self._metas, self._vecs = [], [], [], None
+            self._quarantine_corrupt_file()
+
+    def _quarantine_corrupt_file(self) -> None:
+        """把无法解析的持久化文件改名旁路, 避免被空数据覆盖 (数据可事后恢复)."""
+        try:
+            backup = self._path.with_name(self._path.name + ".corrupt")
+            self._path.replace(backup)
+            logger.error(
+                f"NumpyVectorStore[{self.collection_name}] 已隔离损坏文件 -> {backup}"
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"隔离损坏文件失败 (原文件仍保留在 {self._path}): {e}")
 
     def _save(self) -> None:
         import numpy as np
@@ -97,23 +115,59 @@ class NumpyVectorStore:
         new_vecs = _l2_normalize(new_vecs)  # cosine -> 内积
 
         with self._lock:
-            # upsert 语义: 已存在 id 替换
+            # 先划分"更新"与"新增", 再一次性重建 ndarray.
+            #
+            # 旧实现在同一个 if 里先把 self._vecs 置 None 再 vstack([self._vecs,
+            # new_vecs]), 此时 self._vecs 已经是 None, vstack 分支根本走不到, 最终
+            # self._vecs 只剩本次 new_vecs. 结果是 self._ids 累积了多次上传的条目、
+            # self._vecs 却只有最后一批 -> id 与向量整体错位, 检索返回错误文档,
+            # 且在 delete/query 时越界抛 IndexError.
+            #
+            # 这里用 index 映射替代 O(N) 的 list.index / in 判断, 批量入库从
+            # O(N^2) 降到 O(N).
+            id_to_pos = {_id: i for i, _id in enumerate(self._ids)}
+            updates: list[tuple[int, int]] = []  # (existing_row, local_i)
+            appends: list[int] = []              # local_i
+
             for i, _id in enumerate(ids):
-                if _id in self._ids:
-                    idx = self._ids.index(_id)
-                    self._ids[idx] = _id
-                    self._docs[idx] = documents[i] if i < len(documents) else ""
-                    self._metas[idx] = safe_metas[i] if i < len(safe_metas) else {}
-                    self._vecs[idx] = new_vecs[i]
+                pos = id_to_pos.get(_id)
+                if pos is None:
+                    appends.append(i)
+                    id_to_pos[_id] = len(self._ids) + len(appends) - 1
                 else:
-                    self._ids.append(_id)
-                    self._docs.append(documents[i] if i < len(documents) else "")
-                    self._metas.append(safe_metas[i] if i < len(safe_metas) else {})
-            # 重建 ndarray
-            if self._vecs is None or len(self._vecs) != len(self._ids):
-                self._vecs = new_vecs.copy() if len(self._ids) == len(new_vecs) else None
-                if self._vecs is None:
-                    self._vecs = np.vstack([self._vecs, new_vecs]) if self._vecs is not None else new_vecs
+                    updates.append((pos, i))
+
+            # 1) 追加新条目 (文本/元数据)
+            for i in appends:
+                self._ids.append(ids[i])
+                self._docs.append(documents[i] if i < len(documents) else "")
+                self._metas.append(safe_metas[i] if i < len(safe_metas) else {})
+
+            # 2) 重建向量矩阵: 先垂直拼接新增行, 再原地覆盖已存在的行.
+            #    始终保持 len(self._vecs) == len(self._ids).
+            if self._vecs is None or len(self._vecs) == 0:
+                self._vecs = (
+                    np.ascontiguousarray(new_vecs[appends])
+                    if appends
+                    else np.empty((0, new_vecs.shape[1]), dtype=np.float32)
+                )
+            elif appends:
+                self._vecs = np.vstack([self._vecs, new_vecs[appends]])
+            for row, i in updates:
+                self._vecs[row] = new_vecs[i]
+
+            # 3) 覆盖已存在条目的文本/元数据
+            for row, i in updates:
+                self._docs[row] = documents[i] if i < len(documents) else ""
+                self._metas[row] = safe_metas[i] if i < len(safe_metas) else {}
+
+            # 不变量校验: 一旦对不上说明又引入了错位, 直接暴露而不是静默返回错答案.
+            if len(self._vecs) != len(self._ids):
+                raise RuntimeError(
+                    f"NumpyVectorStore[{self.collection_name}] 向量/ID 数量不一致: "
+                    f"{len(self._vecs)} vectors vs {len(self._ids)} ids"
+                )
+
             self._save()
         logger.info(f"NumpyVectorStore[{self.collection_name}] upsert {len(ids)} (total {len(self._ids)})")
 
@@ -159,7 +213,10 @@ class NumpyVectorStore:
             if not ids:
                 return 0
             before = len(self._ids)
-            keep_idx = [i for i, _id in enumerate(self._ids) if _id not in set(ids)]
+            # set 必须在循环外构造: 写在条件里会每轮重建一个 set, 复杂度从
+            # O(N + M) 退化成 O(N x M) (10 万条删 1 千条 = 1 亿次哈希).
+            ids_set = set(ids)
+            keep_idx = [i for i, _id in enumerate(self._ids) if _id not in ids_set]
             removed = before - len(keep_idx)
             if removed == 0:
                 return 0

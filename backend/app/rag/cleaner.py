@@ -27,7 +27,8 @@ _RE_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _RE_ZERO_WIDTH = re.compile(
     "[\u200b\u200c\u200d\u2060\ufeff\u202a-\u202e\u00ad\ufffc]"
 )
-# 特殊的 "软连字符" 与 "词内连接" 已是上面一部分, 这里补零宽空格变体
+# 补充方向/零宽标记: \u200e \u200f 是 LTR/RTL 方向符, 会破坏中文断词需要清掉;
+# \u200b 已在 _RE_ZERO_WIDTH 覆盖 (此处重复匹配属双保险, 无副作用).
 _RE_ZWSP_VARIANT = re.compile("[\u200b\u200e\u200f]")
 
 # ---------------------------------------------------------------------------

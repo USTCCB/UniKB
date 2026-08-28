@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.observability import get_tracer
 from app.rag.query_rewrite import QueryRewriter
 from app.rag.reranker import RerankOptimizer, get_reranker
-from app.rag.retriever import HybridRetriever, rrf_fuse
+from app.rag.retriever import HybridRetriever, get_retriever, rrf_fuse
 
 
 _PROMPT_TEMPLATE = (
@@ -43,7 +43,10 @@ async def retrieve_and_rerank(
         trace: 可选的 Langfuse trace; 传 None 时所有 span 自动退化为 no-op。
     """
     tracer = get_tracer()
-    retriever = retriever or HybridRetriever(kb_id=kb_id)
+    # 走 get_retriever() 的进程内实例缓存: 直接 new HybridRetriever() 会重新打开
+    # Chroma collection 并重新反序列化整个 BM25 pickle, 评估脚本 / agent 这类
+    # 高频调用路径上这是纯粹的重复开销.
+    retriever = retriever or get_retriever(kb_id)
 
     with tracer.span(trace, "query.rewrite"):
         # 查询改写: 用 LLM 把口语化/歧义问题扩写成多条检索 query;
@@ -65,12 +68,18 @@ async def retrieve_and_rerank(
     with tracer.span(trace, "retriever.hybrid"):
         # 多 query 检索: 每个改写 query 各自走 BM25+向量+RRF+父文档召回,
         # 再把多路候选 RRF 融合, 扩大召回面 (query rewriting 的收益落点).
-        per_query: list[list[dict]] = []
         # 把候选池预算按 query 数摊分, 避免多 query 把候选数放大过头.
         per_q_topk = max(settings.top_k_vector, settings.rerank_candidate_pool // max(1, len(queries)))
-        for q in queries:
-            cands = await retriever.retrieve_async(q, top_k=per_q_topk)
-            per_query.append(cands)
+        # 并发而非串行: 各 query 之间没有任何依赖, 串行会让总延迟 = 各路之和
+        # (改写出 3 条 query 就是 3 倍 embedding + 3 倍检索时间)。
+        # 读路径可以安全并发 —— `add_documents` 的 `_write_lock` 只锁写,
+        # BM25 的 `_ensure_index` 内部自带 `_rebuild_lock`, Chroma query 线程安全;
+        # 每路又各自 to_thread 卸到线程池, 不会阻塞事件循环。
+        per_query: list[list[dict]] = list(
+            await asyncio.gather(
+                *(retriever.retrieve_async(q, top_k=per_q_topk) for q in queries)
+            )
+        )
         if len(per_query) > 1:
             candidates = rrf_fuse(per_query, k=60)
         elif per_query:
@@ -120,7 +129,6 @@ async def run_rag(
     """
     top_k = top_k or settings.top_k_final
     tracer = get_tracer()
-    retriever = HybridRetriever(kb_id=kb_id)
 
     trace = tracer.trace(
         name="rag.run",
@@ -130,28 +138,17 @@ async def run_rag(
     )
     with trace:
         if use_agent:
-            from langchain_core.messages import HumanMessage
-
-            from app.agents.graph import build_agent_graph
+            from app.agents.graph import build_agent_graph, new_agent_state
 
             with tracer.span(trace, "agent.invoke"):
+                # build_agent_graph() 内部有编译缓存, 重复调用复用同一张已编译的图.
                 graph = build_agent_graph()
                 # agent graph.invoke 是同步阻塞 (langgraph 同步实现), 卸到 threadpool.
                 result = await asyncio.to_thread(
                     graph.invoke,
-                    {
-                        "messages": [HumanMessage(content=question)],
-                        # 关键: 把 kb_id 显式塞进 state, 让 retriever_node 走正确 kb,
-                        # 否则会默认走 "default", 架空 private kb 的 ACL.
-                        "kb_id": kb_id,
-                        "plan": "",
-                        "retrieved": "",
-                        "draft": "",
-                        "final": "",
-                        "trace": [],
-                        "retry_count": 0,
-                        "last_reviewer_reason": "",
-                    },
+                    # 关键: 把 kb_id 显式塞进 state, 让 retriever_node 走正确 kb,
+                    # 否则会默认走 "default", 架空 private kb 的 ACL.
+                    new_agent_state(question, kb_id),
                 )
             answer = result.get("final", "") or ""
             retrieved = result.get("retrieved", "") or ""
@@ -164,6 +161,11 @@ async def run_rag(
                 "metadata": {"mode": "agent", "trace": result.get("trace", [])},
             }
 
+        # 只有 RAG 分支真正需要 retriever: agent 分支的检索发生在 retriever_node
+        # 内部 (它自己 build_tools(kb_id)), 不经过这里. 放在 agent 分支 return
+        # 之后, agent 模式就不会为一个用不到的对象去打开 Chroma collection、
+        # 反序列化整个 BM25 pickle.
+        retriever = get_retriever(kb_id)
         reranked = await retrieve_and_rerank(
             question, kb_id=kb_id, retriever=retriever, trace=trace
         )

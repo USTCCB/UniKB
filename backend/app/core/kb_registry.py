@@ -20,11 +20,12 @@ from typing import Optional
 
 from fastapi import HTTPException, status
 
-from app.core.config import get_settings
+from app.core.config import DATA_DIR, get_settings
 from app.core.logging import logger
 
-# 注册表文件路径 (同 Chroma / BM25 等持久化目录一致)
-_REGISTRY_PATH = Path("./data/kb_registry.json")
+# 注册表文件路径 (同 Chroma / BM25 等持久化目录一致).
+# 锚定到 backend/data/, 避免随 CWD 漂移.
+_REGISTRY_PATH = DATA_DIR / "kb_registry.json"
 _LOCK = threading.Lock()
 
 # kb_id 会被直接拼进文件名 (./data/bm25_{kb_id}.pkl) 和 Chroma collection 名

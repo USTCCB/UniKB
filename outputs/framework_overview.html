@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 框架总览 · 48 个源文件的全局地图</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --border:#30363d;
+    --text:#c9d1d9; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --red:#f85149; --purple:#bc8cff;
+    --code:#0d1117;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.65;font-size:15px;}
+  .wrap{max-width:1080px;margin:0 auto;padding:32px 24px 80px;}
+  h1{font-size:30px;margin:0 0 6px;color:#fff;letter-spacing:.5px;}
+  h2{font-size:22px;margin:42px 0 14px;color:#fff;border-left:4px solid var(--accent);
+    padding-left:12px;}
+  h3{font-size:17px;margin:26px 0 8px;color:var(--accent);}
+  h4{font-size:15px;margin:18px 0 6px;color:var(--green);}
+  p{margin:10px 0;}
+  .sub{color:var(--muted);margin-bottom:8px;}
+  .takeaway{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--green);
+    border-radius:8px;padding:14px 18px;margin:18px 0;color:var(--text);}
+  .takeaway b{color:var(--green);}
+  code{background:var(--code);border:1px solid var(--border);border-radius:4px;
+    padding:1px 6px;font-family:"SFMono-Regular",Consolas,monospace;font-size:13px;color:#e3b341;}
+  pre{background:var(--code);border:1px solid var(--border);border-radius:8px;
+    padding:14px 16px;overflow:auto;font-size:13px;line-height:1.5;}
+  pre code{background:none;border:none;padding:0;color:#c9d1d9;}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:16px 18px;margin:16px 0;}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px;}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top;}
+  th{color:var(--muted);font-weight:600;background:var(--panel2);}
+  tr:hover td{background:#11161d;}
+  td.f{font-family:Consolas,monospace;color:#e3b341;white-space:nowrap;}
+  .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;
+    border:1px solid var(--border);color:var(--muted);margin-right:4px;}
+  .tag.s0{color:var(--muted);} .tag.s1{color:var(--accent);border-color:var(--accent);}
+  .tag.s2{color:var(--green);border-color:var(--green);} .tag.s3{color:var(--purple);border-color:var(--purple);}
+  .tag.s4{color:var(--amber);border-color:var(--amber);} .tag.s5{color:var(--red);border-color:var(--red);}
+  .tag.inf{color:var(--muted);}
+  .layer{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin:14px 0;}
+  .layer .head{display:flex;align-items:center;gap:10px;margin-bottom:6px;}
+  .layer .dot{width:12px;height:12px;border-radius:50%;}
+  .layer .name{font-weight:700;color:#fff;font-size:16px;}
+  .layer .path{font-family:Consolas,monospace;color:var(--muted);font-size:13px;}
+  ul{margin:8px 0 8px 4px;padding-left:20px;}
+  li{margin:5px 0;}
+  .mut{color:var(--muted);}
+  .kbd{color:var(--accent);}
+  .note{background:var(--panel2);border:1px dashed var(--border);border-radius:8px;padding:12px 16px;margin:12px 0;color:var(--muted);font-size:13px;}
+  footer{margin-top:60px;color:var(--muted);font-size:12px;border-top:1px solid var(--border);padding-top:16px;}
+  svg{display:block;max-width:100%;height:auto;margin:10px auto;}
+  .legend{font-size:12px;color:var(--muted);text-align:center;margin-top:4px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>UniKB 框架总览</h1>
+<p class="sub">48 个源文件的全局地图 — 先看懂"谁在哪一层、负责什么"，再逐文件深入</p>
+
+<div class="takeaway">
+<b>一句话记住这个系统：</b> 它是一个 <b>FastAPI 后端 + LangGraph Agent + 混合检索（BM25+向量+RRF）的 RAG 平台</b>。
+所有代码可以收进 <b>6 个目录</b>：<code>api</code>（接请求）→ <code>agents</code>（动脑子）→ <code>rag</code>（找资料）→ <code>core</code>（安全/配置/限流等底座）→ <code>db</code>（持久化）→ <code>schemas</code>（数据契约）。<code>main.py</code> 是总开关，把前 5 个 router 挂上来。
+</div>
+
+<!-- ============ 架构分层图 ============ -->
+<h2>一、六层架构（一张图）</h2>
+<p>请求从外往里走：HTTP 进来先到 <code>api</code>，需要"思考"就交给 <code>agents</code>，需要"查资料"就调 <code>rag</code>，全程受 <code>core</code> 的鉴权/限流保护，数据落到 <code>db</code>，所有进出都要过 <code>schemas</code> 这层契约。</p>
+
+<svg viewBox="0 0 680 360" xmlns="http://www.w3.org/2000/svg" font-family="monospace">
+  <defs>
+    <marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#8b949e"/>
+    </marker>
+  </defs>
+  <!-- 层带 -->
+  <rect x="20" y="20" width="640" height="50" rx="8" fill="#1c2230" stroke="#30363d"/>
+  <text x="36" y="42" fill="#c9d1d9" font-size="13">① API 层</text>
+  <text x="150" y="42" fill="#c9d1d9" font-size="13">② Agents 层</text>
+  <text x="320" y="42" fill="#c9d1d9" font-size="13">③ RAG 层</text>
+  <text x="470" y="42" fill="#c9d1d9" font-size="13">④ Core 底座</text>
+
+  <rect x="20" y="85" width="640" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+  <text x="36" y="113" fill="#8b949e" font-size="13">⑤ Schemas 契约（所有请求/响应都过这层 Pydantic 校验）</text>
+
+  <rect x="20" y="145" width="640" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+  <text x="36" y="173" fill="#8b949e" font-size="13">⑥ DB 持久化（SQLAlchemy：User / Document / Chunk / Message）</text>
+
+  <rect x="20" y="205" width="640" height="40" rx="8" fill="#161b22" stroke="#30363d"/>
+  <text x="36" y="230" fill="#8b949e" font-size="13">⑦ MCP 层（可选，把工具以 MCP 协议对外暴露）</text>
+
+  <!-- 主流程箭头 -->
+  <path d="M120,70 L120,200" stroke="#58a6ff" stroke-width="2" fill="none" marker-end="url(#ar)"/>
+  <path d="M300,65 L300,140" stroke="#bc8cff" stroke-width="2" fill="none" marker-end="url(#ar)"/>
+  <path d="M460,65 L460,200" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#ar)"/>
+  <path d="M560,65 L560,185" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#ar)"/>
+
+  <!-- 模块节点 -->
+  <g font-size="11" fill="#c9d1d9">
+    <rect x="30" y="270" width="150" height="70" rx="6" fill="#1c2230" stroke="#58a6ff"/>
+    <text x="40" y="290">auth / chat /</text>
+    <text x="40" y="306">documents /</text>
+    <text x="40" y="322">history / health</text>
+
+    <rect x="200" y="270" width="150" height="70" rx="6" fill="#1c2230" stroke="#bc8cff"/>
+    <text x="210" y="290">graph (Planner→</text>
+    <text x="210" y="306">Retriever→Coder→</text>
+    <text x="210" y="322">Reviewer 循环)</text>
+
+    <rect x="370" y="270" width="150" height="70" rx="6" fill="#1c2230" stroke="#3fb950"/>
+    <text x="380" y="290">parser/cleaner/</text>
+    <text x="380" y="306">chunker→embed→</text>
+    <text x="380" y="322">vector+bm25</text>
+
+    <rect x="540" y="270" width="120" height="70" rx="6" fill="#1c2230" stroke="#8b949e"/>
+    <text x="550" y="290">config / security</text>
+    <text x="550" y="306">/ kb_registry /</text>
+    <text x="550" y="322">rate_limit ...</text>
+  </g>
+  <text x="340" y="356" fill="#8b949e" font-size="11" text-anchor="middle">main.py 把 ① 的 5 个 router 挂到 FastAPI；其余各层被按需调用</text>
+</svg>
+<p class="legend">图 1 · 六层逻辑架构（颜色对应下方各目录卡片）</p>
+
+<!-- ============ 逐层讲解 ============ -->
+<h2>二、逐目录拆解（每个文件负责什么）</h2>
+
+<!-- API -->
+<div class="layer">
+  <div class="head"><span class="dot" style="background:var(--accent)"></span>
+    <span class="name">① API 层</span><span class="path">app/api/ · 7 文件</span></div>
+  <p class="mut">唯一直接对外的 HTTP 入口。每个文件 = 一组路由（router）。它只做"收请求、调下层、拼响应"，不含业务逻辑。</p>
+  <table>
+    <tr><th>文件</th><th>职责</th><th>关键端点 / 函数</th></tr>
+    <tr><td class="f">auth.py</td><td>注册 / 登录 / 登出。签发 <b>双轨 JWT</b>（HttpOnly cookie + Bearer），bcrypt 加密密码，dev 环境才有 dev-token。</td><td><code>POST /auth/register</code><br><code>POST /auth/login</code><br><code>POST /auth/logout</code></td></tr>
+    <tr><td class="f">chat.py</td><td>问答主入口，<b>SSE 流式</b>返回。把用户问题喂给 Agent Graph，再把 token 流推给前端。</td><td><code>POST /chat/stream</code><br><code>event_gen()</code><br><code>sync_iter_to_async()</code></td></tr>
+    <tr><td class="f">documents.py</td><td>文档上传入库。编排整条 ingest 链路（见阶段一）：解析→清洗→分块→元数据→向量化→双写。</td><td><code>POST /documents/upload</code><br><code>_ingest_file()</code></td></tr>
+    <tr><td class="f">history.py</td><td>聊天历史列表 / 拉取单条对话。</td><td><code>GET /history</code><br><code>GET /history/{id}</code></td></tr>
+    <tr><td class="f">health.py</td><td>存活 / 就绪探针，给 docker / 监控用。</td><td><code>GET /health</code></td></tr>
+    <tr><td class="f">deps.py</td><td><b>依赖注入</b>。FastAPI 的 <code>Depends</code> 从这里取当前用户、校验 ACL。</td><td><code>get_current_user()</code></td></tr>
+    <tr><td class="f">__init__.py</td><td>空包标记，导出各 router。</td><td>—</td></tr>
+  </table>
+</div>
+
+<!-- AGENTS -->
+<div class="layer">
+  <div class="head"><span class="dot" style="background:var(--purple)"></span>
+    <span class="name">② Agents 层</span><span class="path">app/agents/ · 5 文件</span></div>
+  <p class="mut">"会思考的协程"。用 <b>LangGraph</b> 把多个节点串成可循环的图：先规划→检索资料→写代码/答案→审查，不过审就退回重做。</p>
+  <table>
+    <tr><th>文件</th><th>职责</th></tr>
+    <tr><td class="f">graph.py</td><td>核心状态图。定义 <code>AgentState</code> 与 4 个节点：<code>planner_node</code>（拆问题）→ <code>retriever_node</code>（调 RAG）→ <code>coder_node</code>（生成/计算）→ <code>reviewer_node</code>（审查）。用 <code>add_conditional_edges</code> 实现"审查不过就回退"，最多 <code>MAX_REVIEWER_RETRIES=2</code> 次。</td></tr>
+    <tr><td class="f">llm_router.py</td><td>LLM 路由。提供 <code>get_llm_text_callable()</code>，把"真正调大模型"这件事抽象掉——开发时用 <code>LocalDemoLLM</code> / fake，上线换成真模型，业务代码不动。</td></tr>
+    <tr><td class="f">tools.py</td><td>Agent 可用的工具箱：<code>hybrid_search</code>（混合检索）、<code>calculator</code>（计算）、<code>current_date</code>（取日期）。</td></tr>
+    <tr><td class="f">safe_eval.py</td><td>安全求值。用 <b>AST 白名单</b>替代危险的 <code>eval()</code>，只允许特定节点类型执行，防止 Agent 生成恶意代码。</td></tr>
+    <tr><td class="f">__init__.py</td><td>空包标记。</td></tr>
+  </table>
+</div>
+
+<!-- RAG -->
+<div class="layer">
+  <div class="head"><span class="dot" style="background:var(--green)"></span>
+    <span class="name">③ RAG 层</span><span class="path">app/rag/ · 14 文件（最大的目录）</span></div>
+  <p class="mut">检索增强生成的全部本领都在这里。分两段：<b>入库存资料</b>（parser→cleaner→chunker→embedding→vector+bm25）和 <b>检索找资料</b>（query_rewrite→retriever→reranker→pipeline 总装）。</p>
+  <table>
+    <tr><th>文件</th><th>职责</th><th>对应阶段</th></tr>
+    <tr><td class="f">parser.py</td><td>解析各格式：PDF（pypdf 逐页）、DOCX（python-docx 逐段）、图片（pytesseract 中英文 OCR）。按扩展名分发。</td><td><span class="tag s1">阶段1</span></td></tr>
+    <tr><td class="f">cleaner.py</td><td>文本清洗，<b>42 条规则</b>（40 个 _STEPS + 2 个尾部步骤），用 <code>&lt;URL&gt;/&lt;EMAIL&gt;</code> 占位符保证幂等。</td><td><span class="tag s1">阶段1</span></td></tr>
+    <tr><td class="f">chunker.py</td><td>分块。短文档整篇保留，长文档按 ~5500 字符自适应切，带 overlap 防截断丢语义。</td><td><span class="tag s1">阶段1</span></td></tr>
+    <tr><td class="f">metadata.py</td><td>从 chunk 抽关键词等元数据，供过滤/召回用。</td><td><span class="tag s1">阶段1</span></td></tr>
+    <tr><td class="f">embedding.py</td><td>向量化。fake 模式返回随机/固定向量（零成本跑通），真模式调模型。注意维度一致。</td><td><span class="tag s1">阶段1</span></td></tr>
+    <tr><td class="f">vector_store.py</td><td>Chroma 向量库封装：<code>sanitize_metadata</code>（Chroma 不允许某些 value 类型）、upsert / query。</td><td><span class="tag s1">阶段1</span></td></tr>
+    <tr><td class="f">numpy_vector_store.py</td><td>numpy 兜底向量库。Windows 上 Chroma 偶发 ACCESS_VIOLATION 时的降级实现。</td><td><span class="tag s1">阶段1</span></td></tr>
+    <tr><td class="f">bm25_store.py</td><td>BM25 关键词索引，<b>懒重建</b>（有写入才重算），与向量库并列双写。</td><td><span class="tag s1">阶段1</span></td></tr>
+    <tr><td class="f">query_rewrite.py</td><td>查询改写。LLM 把用户口语问题改写成利于检索的多个子查询，失败则退化为直接切分。</td><td><span class="tag s2">阶段2</span></td></tr>
+    <tr><td class="f">retriever.py</td><td>混合检索器。<b>进程级单例 + 写锁</b>，fan-out 同时查 Chroma 和 BM25，再用 <code>rrf_fuse(k=60)</code> 融合分数，最后 <code>expand_parent_recall</code> 把子块还原成父块。</td><td><span class="tag s2">阶段2</span></td></tr>
+    <tr><td class="f">reranker.py</td><td>重排。<code>RerankOptimizer</code> 把候选 Top-60 用 Cross-Encoder 压到 Top-25（延迟 11.4s→2.3s，Recall@5 93%→98.7%）。</td><td><span class="tag s2">阶段2</span></td></tr>
+    <tr><td class="f">pipeline.py</td><td>检索总装。<code>retrieve_and_rerank()</code> 把改写→检索→重排串成一步，供 Agent 和 chat 调用。</td><td><span class="tag s2">阶段2</span></td></tr>
+    <tr><td class="f">evaluate.py</td><td>评估。<code>recall_at_k</code> / <code>RecallEvaluator</code>，算召回率。</td><td><span class="tag s5">阶段5</span></td></tr>
+    <tr><td class="f">__init__.py</td><td>空包标记。</td><td>—</td></tr>
+  </table>
+</div>
+
+<!-- CORE -->
+<div class="layer">
+  <div class="head"><span class="dot" style="background:var(--muted)"></span>
+    <span class="name">④ Core 底座</span><span class="path">app/core/ · 8 文件</span></div>
+  <p class="mut">横切关注点：配置、安全、多租户、限流、流式、日志、可观测。它们不直接处理业务，但被每一层依赖。</p>
+  <table>
+    <tr><th>文件</th><th>职责</th></tr>
+    <tr><td class="f">config.py</td><td>配置中心。<code>get_settings()</code> <b>实时</b>读环境变量（非模块级缓存，便于部署改 env 即生效）。含 fake LLM / fake embedding / 灰度等开关。</td></tr>
+    <tr><td class="f">security.py</td><td>JWT 编解码 + 生产环境安全检查（弱密钥直接 fail-fast 拒绝启动，防误用）。</td></tr>
+    <tr><td class="f">kb_registry.py</td><td>知识库注册与 <b>ACL</b>。<code>validate_kb_id</code> 白名单 <code>^[A-Za-z0-9_-]{1,64}$</code>；公有库只读、私有库按 owner 隔离；读不到时不区分公私有，统一 404。</td></tr>
+    <tr><td class="f">rate_limit.py</td><td>限流。登录：滑动窗口 5 次/5 分钟，超限锁 15 分钟；聊天：按用户滑动窗口 20 次/分钟。</td></tr>
+    <tr><td class="f">streaming.py</td><td>SSE 桥接。把同步生成器用队列转成异步流，避免阻塞事件循环。</td></tr>
+    <tr><td class="f">logging.py</td><td>统一 logger 配置。</td></tr>
+    <tr><td class="f">observability.py</td><td>可选的可观测性（trace / span），接入链路追踪。</td></tr>
+    <tr><td class="f">__init__.py</td><td>空包标记。</td></tr>
+  </table>
+</div>
+
+<!-- SCHEMAS -->
+<div class="layer">
+  <div class="head"><span class="dot" style="background:var(--amber)"></span>
+    <span class="name">⑤ Schemas 契约</span><span class="path">app/schemas/ · 4 文件</span></div>
+  <p class="mut">所有 HTTP 请求体和响应体的 <b>Pydantic 定义</b>。读懂这层 = 读懂 API 契约（字段含义、约束）。这是你读接口时最先该看的地方。</p>
+  <table>
+    <tr><th>文件</th><th>包含的主要模型</th></tr>
+    <tr><td class="f">document.py</td><td>上传请求、入库结果、chunk 信息。<code>kb_id</code> 的 ACL 约束在此声明。</td></tr>
+    <tr><td class="f">chat.py</td><td>聊天请求（<code>top_k</code>、是否走 agent）、流式事件、<code>agent_trace</code> 内容。</td></tr>
+    <tr><td class="f">auth.py</td><td>注册/登录请求、token 双轨返回（cookie + bearer）。</td></tr>
+    <tr><td class="f">__init__.py</td><td>空包标记。</td></tr>
+  </table>
+</div>
+
+<!-- DB -->
+<div class="layer">
+  <div class="head"><span class="dot" style="background:var(--amber)"></span>
+    <span class="name">⑥ DB 持久化</span><span class="path">app/db/ · 4 文件</span></div>
+  <p class="mut">SQLAlchemy 封装。启动时 <code>create_tables()</code> 建表。</p>
+  <table>
+    <tr><th>文件</th><th>职责</th></tr>
+    <tr><td class="f">models.py</td><td>ORM 模型：<code>User</code>、<code>Document</code>、<code>Chunk</code>、<code>Message</code>（含多轮对话）。</td></tr>
+    <tr><td class="f">session.py</td><td>引擎 + <code>SessionLocal</code>，提供数据库会话。</td></tr>
+    <tr><td class="f">base.py</td><td><code>Base</code> declarative 基类。</td></tr>
+    <tr><td class="f">__init__.py</td><td>导出 <code>create_tables</code> 等。</td></tr>
+  </table>
+</div>
+
+<!-- MCP -->
+<div class="layer">
+  <div class="head"><span class="dot" style="background:var(--muted)"></span>
+    <span class="name">⑦ MCP 层（可选）</span><span class="path">app/mcp/ · 2 文件</span></div>
+  <p class="mut">把 UniKB 的工具（混合检索等）用 <b>MCP 协议</b>对外暴露，方便别的 Agent / 客户端接入。</p>
+  <table>
+    <tr><th>文件</th><th>职责</th></tr>
+    <tr><td class="f">server.py</td><td>MCP server 实现，注册工具与资源端点。</td></tr>
+    <tr><td class="f">__init__.py</td><td>空包标记。</td></tr>
+  </table>
+</div>
+
+<h4>总开关：app/main.py</h4>
+<p>这不是某一层，而是把一切接起来的入口：</p>
+<ul>
+  <li><code>lifespan()</code>：启动时校验生产安全（弱 JWT 密钥直接拒绝启动）、建表；关闭时收尾。</li>
+  <li>中间件：<code>CORS</code>（严格白名单，绝不允许 <code>*</code>+credentials 同开）、<code>SecurityHeadersMiddleware</code>（CSP / HSTS / nosniff / referrer 策略）。</li>
+  <li><code>include_router</code>：把 <code>health / auth / documents / chat / history</code> 五个 router 挂到 FastAPI 实例上。</li>
+  <li><code>__init__.py</code>：仅放 <code>__version__</code>。</li>
+</ul>
+
+<!-- ============ 生命周期 ============ -->
+<h2>三、两条请求生命周期（看文件怎么串起来）</h2>
+
+<h3>生命周期 A：你上传一份文档</h3>
+<svg viewBox="0 0 680 150" xmlns="http://www.w3.org/2000/svg" font-family="monospace">
+  <defs><marker id="b" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#58a6ff"/></marker></defs>
+  <g font-size="11" fill="#c9d1d9">
+    <rect x="10" y="55" width="95" height="40" rx="6" fill="#1c2230" stroke="#58a6ff"/><text x="20" y="79">documents.py</text>
+    <rect x="120" y="55" width="80" height="40" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="128" y="79">parser</text>
+    <rect x="215" y="55" width="80" height="40" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="222" y="79">cleaner</text>
+    <rect x="310" y="55" width="80" height="40" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="318" y="79">chunker</text>
+    <rect x="405" y="55" width="85" height="40" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="412" y="79">embedding</text>
+    <rect x="505" y="55" width="80" height="40" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="512" y="79">vector+bm25</text>
+    <rect x="600" y="55" width="70" height="40" rx="6" fill="#1c2230" stroke="#8b949e"/><text x="608" y="79">db</text>
+  </g>
+  <path d="M105,75 L118,75" stroke="#58a6ff" stroke-width="2" marker-end="url(#b)"/>
+  <path d="M200,75 L213,75" stroke="#3fb950" stroke-width="2" marker-end="url(#b)"/>
+  <path d="M295,75 L308,75" stroke="#3fb950" stroke-width="2" marker-end="url(#b)"/>
+  <path d="M390,75 L403,75" stroke="#3fb950" stroke-width="2" marker-end="url(#b)"/>
+  <path d="M490,75 L503,75" stroke="#3fb950" stroke-width="2" marker-end="url(#b)"/>
+  <path d="M585,75 L598,75" stroke="#8b949e" stroke-width="2" marker-end="url(#b)"/>
+  <text x="10" y="35" fill="#8b949e" font-size="11">① 上传 → ② 解析出文本 → ③ 清洗 → ④ 切块 → ⑤ 向量化 → ⑥ 双写向量库 → ⑦ 元数据落库</text>
+  <text x="340" y="125" fill="#8b949e" font-size="11" text-anchor="middle">全链路纯 CPU 计算，用 asyncio.to_thread 丢到线程池，不阻塞事件循环</text>
+</svg>
+<p class="legend">图 2 · 入库链路（阶段一）的文件调用顺序</p>
+
+<h3>生命周期 B：你问一句话</h3>
+<svg viewBox="0 0 680 170" xmlns="http://www.w3.org/2000/svg" font-family="monospace">
+  <defs><marker id="c" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#bc8cff"/></marker><marker id="d" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#3fb950"/></marker></defs>
+  <g font-size="11" fill="#c9d1d9">
+    <rect x="10" y="20" width="90" height="38" rx="6" fill="#1c2230" stroke="#58a6ff"/><text x="18" y="43">chat.py</text>
+    <rect x="115" y="20" width="90" height="38" rx="6" fill="#1c2230" stroke="#bc8cff"/><text x="123" y="43">agents/graph</text>
+    <rect x="250" y="20" width="95" height="38" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="258" y="43">pipeline</text>
+    <rect x="360" y="20" width="80" height="38" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="368" y="43">rewrite</text>
+    <rect x="455" y="20" width="80" height="38" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="463" y="43">retriever</text>
+    <rect x="550" y="20" width="80" height="38" rx="6" fill="#1c2230" stroke="#3fb950"/><text x="558" y="43">reranker</text>
+    <rect x="250" y="100" width="200" height="36" rx="6" fill="#161b22" stroke="#8b949e"/><text x="262" y="123">vector_store + bm25_store</text>
+    <rect x="475" y="100" width="130" height="36" rx="6" fill="#161b22" stroke="#8b949e"/><text x="488" y="123">llm_router (生成答案)</text>
+  </g>
+  <path d="M100,39 L113,39" stroke="#bc8cff" stroke-width="2" marker-end="url(#c)"/>
+  <path d="M205,39 L248,39" stroke="#3fb950" stroke-width="2" marker-end="url(#d)"/>
+  <path d="M345,39 L358,39" stroke="#3fb950" stroke-width="2" marker-end="url(#d)"/>
+  <path d="M440,39 L453,39" stroke="#3fb950" stroke-width="2" marker-end="url(#d)"/>
+  <path d="M535,39 L548,39" stroke="#3fb950" stroke-width="2" marker-end="url(#d)"/>
+  <path d="M290,58 L290,98" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#d)"/>
+  <path d="M535,58 L540,98" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#d)"/>
+  <path d="M605,58 L540,98" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#d)"/>
+  <text x="10" y="160" fill="#8b949e" font-size="11">chat→graph(Planner→Retriever→Coder→Reviewer 可循环)→pipeline(改写→融合检索→重排)→读写向量/BM25 + LLM 生成，最后 SSE 流回前端</text>
+</svg>
+<p class="legend">图 3 · 问答链路（阶段二/三）的文件调用顺序</p>
+
+<!-- ============ 阅读顺序 ============ -->
+<h2>四、给你的阅读顺序（别从头读到尾）</h2>
+<div class="note">
+记忆口诀：<span class="kbd">先跑起来 → 顺两条线 → 再补横切 → 改一行验证</span>。这跟之前 stage 指南的"源码学习闭环"一致。
+</div>
+<ol>
+  <li><b>main.py</b> —— 看入口怎么把 5 个 router 挂上来，心里有张"地图"。</li>
+  <li><b>schemas/*.py</b> —— 先看 API 契约（字段含义），再去看实现，事半功倍。</li>
+  <li><b>阶段一（入库线）</b>：<code>api/documents.py</code> → <code>rag/parser.py</code> → <code>cleaner.py</code> → <code>chunker.py</code> → <code>embedding.py</code> → <code>vector_store.py</code> + <code>bm25_store.py</code>。对应 <code>stage1_ingest_deep.html</code>。</li>
+  <li><b>阶段二（检索线）</b>：<code>rag/query_rewrite.py</code> → <code>retriever.py</code> → <code>reranker.py</code> → <code>pipeline.py</code>。对应 <code>stage2_retrieval_deep.html</code>。</li>
+  <li><b>阶段三（Agent）</b>：<code>agents/graph.py</code> → <code>llm_router.py</code> → <code>tools.py</code> → <code>safe_eval.py</code>。对应 <code>stage3_agent_deep.html</code>。</li>
+  <li><b>阶段四（安全/API）</b>：<code>api/chat.py</code>(SSE) → <code>core/security.py</code> + <code>auth.py</code> → <code>core/kb_registry.py</code>(ACL) → <code>rate_limit.py</code>。对应 <code>stage4_api_security_deep.html</code>。</li>
+  <li><b>阶段五（评估）</b>：<code>rag/evaluate.py</code> → <code>tests/run_ragas_eval.py</code>。对应 <code>stage5_eval_deep.html</code>。</li>
+  <li><b>横切底座</b>：<code>core/config.py</code>（所有开关）、<code>db/*</code>（持久化）、<code>mcp/server.py</code>（可选）。</li>
+</ol>
+
+<div class="takeaway">
+<b>怎么验证你真看懂了：</b> 用假模式零成本跑起来 ——
+<code>UNIKB_FAKE_LLM=1 UNIKB_FAKE_EMBEDDING=1</code> 启动后端，上传一份小文档，再问一个问题，
+对照上面两条生命周期图，看 trace 里每一步的输入输出。然后挑一个常量（比如 <code>chunker</code> 的 5500、<code>rrf</code> 的 <code>k=60</code>）改掉再跑一次，对比结果。
+</div>
+
+<h2>五、文件数量速览</h2>
+<table>
+  <tr><th>目录</th><th>文件数</th><th>一句话定位</th></tr>
+  <tr><td class="f">api</td><td>7</td><td>对外的 HTTP 入口</td></tr>
+  <tr><td class="f">agents</td><td>5</td><td>LangGraph 思考编排</td></tr>
+  <tr><td class="f">rag</td><td>14</td><td>检索增强核心（最大）</td></tr>
+  <tr><td class="f">core</td><td>8</td><td>安全/配置/限流底座</td></tr>
+  <tr><td class="f">schemas</td><td>4</td><td>Pydantic 数据契约</td></tr>
+  <tr><td class="f">db</td><td>4</td><td>SQLAlchemy 持久化</td></tr>
+  <tr><td class="f">mcp</td><td>2</td><td>可选 MCP 协议出口</td></tr>
+  <tr><td class="f">（根）main.py + __init__.py</td><td>2</td><td>总开关</td></tr>
+  <tr><td><b>合计</b></td><td><b>46 + 2</b></td><td><b>48 个 .py</b></td></tr>
+</table>
+
+<p class="mut" style="margin-top:24px">配合阅读：<code>outputs/stage_index.html</code> 是 0–5 阶段详解的入口，本页是它们的"目录级总图"。卡在哪个具体文件，把文件名发我，我拆那一段给你。</p>
+
+<footer>UniKB 框架总览 · 基于 backend/app 真实源码生成 · 与 stage0–5 详解指南配套</footer>
+
+</div>
+</body>
+</html>

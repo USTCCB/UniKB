@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SSE 流式 + 线程桥接 · 零基础拆解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --border:#30363d;
+    --text:#c9d1d9; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --red:#f85149; --purple:#bc8cff; }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.75;font-size:15.5px;}
+  .wrap{max-width:1120px;margin:0 auto;padding:30px 24px 70px;}
+  h1{font-size:27px;margin:0 0 4px;color:#fff;}
+  h2{font-size:21px;margin:36px 0 12px;color:#fff;border-left:4px solid var(--accent);padding-left:12px;}
+  h3{font-size:16.5px;margin:24px 0 6px;color:var(--accent);}
+  h4{font-size:14.5px;margin:18px 0 6px;color:var(--green);}
+  p{margin:9px 0;}
+  .sub{color:var(--muted);margin-bottom:8px;}
+  code{background:#0d1117;border:1px solid var(--border);border-radius:4px;
+    padding:1px 6px;font-family:Consolas,monospace;font-size:13px;color:#e3b341;}
+  pre{background:#0d1117;border:1px solid var(--border);border-radius:8px;
+    padding:13px 16px;overflow:auto;font-size:12.5px;line-height:1.55;}
+  pre code{background:none;border:none;padding:0;color:#c9d1d9;}
+  .metaphor{background:var(--panel2);border:1px solid var(--border);border-left:4px solid var(--amber);
+    border-radius:8px;padding:14px 18px;margin:14px 0;}
+  .metaphor .tag{display:inline-block;background:var(--amber);color:#0d1117;
+    font-size:11px;padding:1px 8px;border-radius:5px;margin-right:8px;font-weight:700;}
+  .seg{background:var(--panel);border:1px solid var(--border);border-radius:10px;margin:18px 0;overflow:hidden;}
+  .seg .cap{background:var(--panel2);padding:9px 16px;font-size:13.5px;color:var(--muted);
+    border-bottom:1px solid var(--border);font-family:Consolas,monospace;}
+  .seg .body{padding:10px 18px 16px;}
+  .note{background:var(--panel2);border:1px dashed var(--border);border-radius:8px;padding:10px 14px;margin:10px 0;font-size:13.5px;}
+  .bad{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--red);
+    border-radius:8px;padding:12px 16px;margin:12px 0;}
+  .bad::before{content:"❌ 反例（不加会怎样）";color:var(--red);font-weight:700;font-size:13px;display:block;margin-bottom:6px;}
+  .good{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--green);
+    border-radius:8px;padding:12px 16px;margin:12px 0;}
+  .good::before{content:"✅ 正解";color:var(--green);font-weight:700;font-size:13px;display:block;margin-bottom:6px;}
+  .takeaway{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--green);
+    border-radius:8px;padding:14px 18px;margin:18px 0;}
+  .takeaway b{color:var(--green);}
+  ul{margin:8px 0 8px 4px;padding-left:22px;} li{margin:5px 0;}
+  .mut{color:var(--muted);}
+  svg{display:block;max-width:100%;height:auto;margin:10px auto;}
+  .legend{font-size:12px;color:var(--muted);text-align:center;margin-top:4px;}
+  footer{margin-top:50px;color:var(--muted);font-size:12px;border-top:1px solid var(--border);padding-top:14px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>SSE 流式 + 线程桥接 · 零基础拆解</h1>
+<p class="sub">把"为什么要线程+队列+asyncio.to_thread"讲透——用餐厅比喻，每个符号都解释，看完能讲清楚每一步</p>
+
+<!-- ============ 为什么需要这套机制 ============ -->
+<h2>一、先懂"为什么要这么写"——一个致命陷阱</h2>
+
+<div class="metaphor">
+  <span class="tag">致命陷阱</span>
+  FastAPI 是<b>异步框架</b>，靠一个叫"事件循环"的东西处理请求。它像餐厅里<b>只有 1 个服务员</b>，他得同时接所有客人。
+  如果他给某桌点完菜后<u>傻站着等后厨炒完</u>，其他桌就全卡死了——这叫<b>阻塞事件循环</b>。
+  <br><br>
+  灾难在于：LangGraph 的 <code>graph.stream()</code> 和 LangChain 的 <code>llm.stream()</code> 都是<b>同步阻塞</b>调用——
+  你直接 <code>await</code> 它会立刻把这个唯一的服务员卡住，<u>整个服务器卡死，所有用户都连不上</u>。
+</div>
+
+<h3>异步 vs 同步——一句话区分</h3>
+<ul>
+  <li><b>异步</b>（async/await）：服务员点完菜<b>先去服务别的桌</b>，等后厨喊"好了"再回来端菜。可以同时服务很多桌。</li>
+  <li><b>同步</b>：服务员点完菜<b>原地站着等</b>，后厨不喊"好了"他就不动。同时只能服务 1 桌。</li>
+</ul>
+
+<div class="bad">
+直接这样写就会卡死整个服务器：
+<pre><code>async def chat_stream(req):
+    graph = build_agent_graph()
+    for step in graph.stream(state_in):   # ← 这是同步阻塞！会卡死事件循环
+        yield step</code></pre>
+<p>问题：<code>graph.stream()</code> 不是 async 的，它是个普通同步函数。<code>for</code> 循环每次调 <code>next()</code> 都会<b>阻塞当前线程</b>，而当前线程就是 FastAPI 的事件循环——它一阻塞，所有其他用户的请求全部排队等待。</p>
+</div>
+
+<div class="good">
+解法：把同步阻塞的活儿<b>丢到另一个线程</b>去干，主线程（事件循环）继续接客。线程干完一步就把结果通过"队列"递给主线程，主线程再 <code>yield</code> 给前端——这就是项目里那段代码的本质。
+</div>
+
+<!-- ============ 餐厅比喻 ============ -->
+<h2>二、用餐厅比喻把整套机制讲明白</h2>
+
+<div class="metaphor">
+<span class="tag">比喻</span>
+想象一家餐厅：
+<ul>
+  <li><b>主线程 + 事件循环</b> = 餐厅唯一的<b>前厅服务员</b>，负责接待客人、传菜给客人</li>
+  <li><b>子线程</b> = 后厨的<b>厨师</b>，负责慢慢炒菜（LangGraph 同步执行）</li>
+  <li><b>queue.Queue</b> = 后厨到前厅之间的<b>传菜窗口</b>，厨师炒好一盘就放窗口上</li>
+  <li><b>asyncio.to_thread</b> = 服务员"去传菜窗口看一眼"的<b>动作</b>，看完马上能去服务别的桌</li>
+  <li><b>SSE</b> = 服务员每次拿到一盘菜就立刻<b>端给客人</b>（前端），不等全部炒完</li>
+</ul>
+</div>
+
+<svg viewBox="0 0 680 280" xmlns="http://www.w3.org/2000/svg" font-family="monospace">
+  <defs><marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#3fb950"/></marker></defs>
+  <g font-size="11.5" fill="#c9d1d9">
+    <rect x="20" y="20" width="160" height="80" rx="8" fill="#1c2230" stroke="#58a6ff"/>
+    <text x="35" y="42">主线程 (事件循环)</text>
+    <text x="35" y="60" fill="#8b949e" font-size="10">FastAPI 唯一服务员</text>
+    <text x="35" y="78" fill="#8b949e" font-size="10">能同时接多桌客人</text>
+    <text x="35" y="95" fill="#58a6ff" font-size="10">async def event_gen()</text>
+
+    <rect x="260" y="20" width="160" height="80" rx="8" fill="#1c2230" stroke="#d29922"/>
+    <text x="275" y="42">queue.Queue</text>
+    <text x="275" y="60" fill="#8b949e" font-size="10">传菜窗口</text>
+    <text x="275" y="78" fill="#8b949e" font-size="10">线程安全的传送带</text>
+
+    <rect x="500" y="20" width="160" height="80" rx="8" fill="#1c2230" stroke="#3fb950"/>
+    <text x="515" y="42">子线程 (厨师)</text>
+    <text x="515" y="60" fill="#8b949e" font-size="10">慢慢跑同步 graph</text>
+    <text x="515" y="78" fill="#8b949e" font-size="10">阻塞没关系, 不卡前厅</text>
+    <text x="515" y="95" fill="#3fb950" font-size="10">def _runner()</text>
+  </g>
+  <path d="M460,60 L498,60" stroke="#d29922" stroke-width="2" marker-end="url(#ar)"/>
+  <text x="465" y="50" fill="#d29922" font-size="10">q.put("trace", x)</text>
+
+  <path d="M260,60 L222,60" stroke="#3fb950" stroke-width="2" marker-end="url(#ar)"/>
+  <text x="225" y="50" fill="#3fb950" font-size="10">await asyncio.to_thread(q.get)</text>
+
+  <rect x="20" y="140" width="640" height="120" rx="8" fill="#0d1117" stroke="#8b949e"/>
+  <text x="30" y="162" fill="#8b949e" font-size="11">时间线（从上到下）</text>
+  <text x="30" y="185" fill="#c9d1d9" font-size="11">t1: 服务员点完菜 → 丢给子线程"你慢慢炒" → 自己继续服务别桌</text>
+  <text x="30" y="205" fill="#c9d1d9" font-size="11">t2: 子线程炒完第一盘(Planner) → put 进 queue → 服务员在 to_thread(q.get) 拿到 → yield 给前端</text>
+  <text x="30" y="225" fill="#c9d1d9" font-size="11">t3: 子线程继续炒(Retriever/Coder/Reviewer) → 每步都 put → 服务员逐个 yield 给前端</text>
+  <text x="30" y="245" fill="#c9d1d9" font-size="11">t4: 子线程 put("done", final) → 服务员收到 break → 最后端 final 给前端 → SSE 结束</text>
+</svg>
+<p class="legend">图 · 主线程 / 队列 / 子线程 三者关系</p>
+
+<!-- ============ 逐行拆 ============ -->
+<h2>三、逐行拆 chat.py 的 agent 分支（第 94–176 行）</h2>
+
+<div class="seg">
+  <div class="cap">第 94–98 行 · 入口：声明这是 SSE 流式接口</div>
+  <div class="body">
+<pre><code>@router.post("/stream", summary="SSE 流式问答")
+async def chat_stream(req: ChatRequest, request: Request, user: str = Depends(get_current_user)):
+    _check_chat_quota_or_429(user, request)            # ① 限流: 超频就返回 429
+    ensure_kb_for_read(req.kb_id, user)               # ② ACL: 校验能不能读这个知识库</code></pre>
+    <ul>
+      <li><b>async def</b>：必须 async，因为这是 FastAPI 异步路由</li>
+      <li><b>SSE 的本质</b>：返回值是个<b>异步生成器</b>（<code>event_gen</code>），FastAPI 会反复 <code>await</code> 它拿下一个 <code>yield</code> 的数据推给浏览器</li>
+      <li>① ② 是请求开始前的前置检查，失败直接抛异常返回，不进流</li>
+    </ul>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 99–102 行 · <code>event_gen()</code> 异步生成器</div>
+  <div class="body">
+<pre><code>    async def event_gen():
+        try:
+            retriever = get_retriever(req.kb_id)
+            if req.mode == "agent":</code></pre>
+    <p>这个 <code>event_gen</code> 是 SSE 的核心——它是个 async 函数，里面用 <code>yield</code> 吐数据。<b>每次 <code>yield</code> 一段 <code>data: ...\n\n</code> 就是推一个事件给前端</b>。</p>
+    <p class="mut">FastAPI 的 <code>StreamingResponse(event_gen(), media_type="text/event-stream")</code> 在第 207 行，它会把这个生成器包成 HTTP 响应，持续把 yield 的内容推给浏览器，直到生成器结束。</p>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 109–123 行 · 准备 state（初始状态）</div>
+  <div class="body">
+<pre><code>            from langchain_core.messages import HumanMessage
+            graph = build_agent_graph()               # ① 构造 4 节点图
+            state_in = {
+                "messages": [HumanMessage(content=req.question)],  # ② 用户问题
+                "kb_id": req.kb_id,                  # ③ 关键: 多租户隔离
+                "plan": "", "retrieved": "", "draft": "", "final": "",
+                "trace": [],                         # ④ 每步记录塞这里
+                "retry_count": 0,                   # ⑤ 防 reviewer 死循环
+                "last_reviewer_reason": "",
+            }</code></pre>
+    <ul>
+      <li><b>state_in</b> = 厨师要用的"<b>菜单 + 食材</b>"，初始状态全空，只有用户问题和租户 ID</li>
+      <li><b>trace: []</b>：关键字段，每跑完一个节点 LangGraph 会往这里追加一条记录——这就是要流式推给前端的"分步反馈"</li>
+      <li><b>kb_id</b>：多租户隔离，不同用户的知识库分开存</li>
+    </ul>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 125 行 · 创建队列（传菜窗口）</div>
+  <div class="body">
+<pre><code>            q: "queue.Queue[tuple[str, object]]" = queue.Queue()</code></pre>
+    <p>就这一行，但是整套机制的<b>核心</b>。</p>
+    <ul>
+      <li><b><code>queue.Queue</code></b> 是 Python 标准库的<b>线程安全队列</b>。多个线程同时 put/get 不会乱</li>
+      <li>它就是上面比喻里的"<b>传菜窗口</b>"——子线程（厨师）put 进来，主线程（服务员）get 出去</li>
+      <li>里面装的是元组 <code>("trace", [...])</code> / <code>("done", final)</code> / <code>("error", e)</code>——用一个字符串标签区分</li>
+    </ul>
+    <div class="note">为什么不用 <code>asyncio.Queue</code>？因为子线程跑的是同步代码，<b>没法</b>直接 await asyncio.Queue。<code>queue.Queue</code> 是线程间通用的，子线程也能用。</div>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 127–145 行 · <code>_runner()</code> 子线程要干的活</div>
+  <div class="body">
+<pre><code>            def _runner():
+                try:
+                    last_trace_len = 0                # ① 上次推到哪里
+                    last_final = ""
+                    for step in graph.stream(state_in):  # ② 同步阻塞！跑完一个节点 yield 一次
+                        for _node_name, ns in step.items():
+                            if not isinstance(ns, dict):
+                                continue
+                            curr_trace = ns.get("trace", []) or []
+                            new_entries = curr_trace[last_trace_len:]  # ③ 只取新增的
+                            last_trace_len = len(curr_trace)           #    更新指针
+                            last_final = ns.get("final", last_final) or last_final
+                            if new_entries:
+                                q.put(("trace", new_entries))           # ④ 喂给队列
+                    q.put(("done", last_final))                        # ⑤ 全跑完, 通知主线程
+                except Exception as e:
+                    q.put(("error", e))                                # ⑥ 出错也通知</code></pre>
+    <p>这个函数是<b>厨师的工作流程</b>——它会在子线程里跑，所以<b>阻塞没关系</b>，主线程不受影响。</p>
+    <ul>
+      <li><b>② <code>for step in graph.stream(state_in)</code></b>：这是 LangGraph 的同步迭代器。每跑完一个节点（Planner/Retriever/Coder/Reviewer），就 <code>yield</code> 一个 <code>{节点名: 跑完后的 state}</code>。</li>
+      <li><b>③ <code>curr_trace[last_trace_len:]</code></b>：LangGraph 的 state 是"累积"的，trace 字段会越来越长。这里只切出<b>本次新增</b>的几条，避免把老记录重复推。</li>
+      <li><b>④ <code>q.put(("trace", new_entries))</code></b>：把新记录塞队列。这就是厨师把炒好的菜放传菜窗口。</li>
+      <li><b>⑤ <code>q.put(("done", last_final))</code></b>：整图跑完，发个"done"信号 + 最终答案。服务员看到这个就知道收工。</li>
+      <li><b>⑥ 错误也 put</b>：不能让子线程异常默默吞掉，必须告诉主线程。</li>
+    </ul>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 147–148 行 · 启动子线程（关键两行）</div>
+  <div class="body">
+<pre><code>            t = threading.Thread(target=_runner, daemon=True)
+            t.start()</code></pre>
+    <p>这两行是整套机制的<b>开关</b>：</p>
+    <ul>
+      <li><b><code>threading.Thread(target=_runner)</code></b>：新建一个线程，让它去跑 <code>_runner</code> 这个函数</li>
+      <li><b><code>daemon=True</code></b>：守护线程——主进程退出时它会被强制结束，不会赖着不走卡住关闭</li>
+      <li><b><code>t.start()</code></b>：启动！现在<b>子线程开始跑 graph.stream()</b>，主线程立刻继续往下走（去 while 循环里取队列）</li>
+    </ul>
+    <div class="note">这一步之后，<b>两条线同时在跑</b>：子线程在慢慢跑 LangGraph，主线程在 <code>await q.get()</code> 等队列里来东西。</div>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 152–168 行 · 主线程的 while 循环（取队列 + yield 前端）</div>
+  <div class="body">
+<pre><code>            final_text = ""
+            while True:
+                kind, payload = await asyncio.to_thread(q.get)   # ① 异步等队列
+                if kind == "trace":
+                    for step in payload:
+                        yield "data: " + json.dumps(             # ② 推 trace 给前端
+                            {"type": "trace", "data": step}, ensure_ascii=False
+                        ) + "\n\n"
+                elif kind == "error":
+                    logger.exception("agent stream error: " + str(err))
+                    yield "data: " + json.dumps(
+                        {"type": "error", "data": {"msg": str(err)}}, ensure_ascii=False
+                    ) + "\n\n"
+                    return
+                elif kind == "done":
+                    final_text = payload or ""
+                    break                                         # ③ 收到 done 就跳出</code></pre>
+    <p>这是<b>服务员的工作循环</b>——主线程事件循环在这里反复取队列、yield 给前端。</p>
+    <ul>
+      <li><b>① <code>await asyncio.to_thread(q.get)</code></b>：<u>这一行是整套机制的灵魂</u>。
+        <ul>
+          <li><code>q.get()</code> 是<b>同步阻塞</b>调用——队列空时它会傻等。如果直接写 <code>q.get()</code> 会卡死事件循环</li>
+          <li><code>asyncio.to_thread(...)</code> 把这个阻塞调用<b>丢到线程池</b>执行，返回一个 awaitable</li>
+          <li>于是 <code>await</code> 它时，<b>事件循环被释放</b>，可以去服务别的用户；等队列真有东西了，线程池把结果算出来，await 返回，继续往下走 <code>yield</code></li>
+          <li>这就是"<b>服务员去传菜窗口看一眼，没菜就去服务别桌，有菜就端给客人</b>"</li>
+        </ul>
+      </li>
+      <li><b>② <code>yield "data: ..."</code></b>：SSE 协议格式。每段事件是 <code>data: {json}\n\n</code>，浏览器 EventSource 收到就触发 onmessage</li>
+      <li><b>③ <code>break</code></b>：收到 <code>("done", final)</code> 就跳出循环，准备收尾</li>
+    </ul>
+  </div>
+</div>
+
+<div class="seg">
+  <div class="cap">第 170–176 行 · 收尾：推最终答案 + done 信号</div>
+  <div class="body">
+<pre><code>            if final_text:
+                yield "data: " + json.dumps(
+                    {"type": "token", "data": {"text": final_text}}, ensure_ascii=False
+                ) + "\n\n"
+            yield "data: {\"type\":\"done\"}\n\n"
+            return</code></pre>
+    <p>把最终答案用一个 <code>token</code> 事件推一次（和 RAG 分支协议一致），然后发 <code>done</code> 信号告诉前端"流结束了"。</p>
+  </div>
+</div>
+
+<!-- ============ asyncio.to_thread 灵魂 ============ -->
+<h2>四、<code>asyncio.to_thread</code> 是什么——单独讲</h2>
+
+<div class="metaphor">
+  <span class="tag">灵魂</span>
+  <code>asyncio.to_thread(func)</code> = "<b>把一个阻塞函数丢到线程池跑，跑完通知我</b>"。
+  <br>它返回一个可以 <code>await</code> 的对象。在 <code>await</code> 它期间，事件循环<b>不被卡住</b>，可以去服务其他请求。
+</div>
+
+<div class="bad">
+不加 to_thread 直接写：
+<pre><code>kind, payload = q.get()      # ← 同步阻塞! 队列空时卡死事件循环</code></pre>
+<p>结果：q.get() 阻塞 → 事件循环被卡 → <b>整个服务器对所有用户无响应</b>，直到队列有东西。灾难。</p>
+</div>
+
+<div class="good">
+加 to_thread：
+<pre><code>kind, payload = await asyncio.to_thread(q.get)
+#                       ^^^^^ 把 q.get() 这个阻塞调用丢线程池
+#                ^^^^^ await 期间事件循环释放, 可服务别的用户</code></pre>
+<p>结果：q.get() 在线程池跑，主线程事件循环空闲，可以接别的请求；队列来东西了线程池算出来返回，await 复活继续 yield 给前端。</p>
+</div>
+
+<div class="note">
+<b>区别 <code>asyncio.to_thread</code> vs <code>loop.run_in_executor</code></b>：两者本质一样——都把同步函数丢线程池。<code>to_thread</code> 是 Python 3.9+ 的简写，底层就是 <code>run_in_executor</code>。项目里两处都用了：<code>chat.py</code> 用 <code>to_thread</code>，<code>streaming.py</code> 用 <code>run_in_executor</code>。
+</div>
+
+<!-- ============ CPU offload ============ -->
+<h2>五、"CPU 密集 offload"是什么意思</h2>
+
+<div class="metaphor">
+<span class="tag">铁律</span>
+FastAPI 异步后端的<u>铁律</u>：<b>所有可能阻塞的调用都要 offload 到线程池</b>，不能在 async 函数里直接调同步代码。
+</div>
+
+<p>项目里这些调用都是 CPU 密集或 I/O 阻塞，全用 <code>asyncio.to_thread</code> 卸掉了：</p>
+<table style="width:100%;border-collapse:collapse;font-size:13.5px;margin:10px 0;">
+<tr><th style="text-align:left;padding:8px;border-bottom:1px solid var(--border);color:var(--muted);">调用</th><th style="text-align:left;padding:8px;border-bottom:1px solid var(--border);color:var(--muted);">为什么阻塞</th><th style="text-align:left;padding:8px;border-bottom:1px solid var(--border);color:var(--muted);">在哪 offload</th></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border);"><code>graph.invoke / graph.stream</code></td><td style="padding:8px;border-bottom:1px solid var(--border);">LangGraph 同步实现</td><td style="padding:8px;border-bottom:1px solid var(--border);">threading.Thread + queue</td></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border);"><code>llm.stream(prompt)</code></td><td style="padding:8px;border-bottom:1px solid var(--border);">LangChain SDK 同步</td><td style="padding:8px;border-bottom:1px solid var(--border);"><code>sync_iter_to_async</code> + run_in_executor</td></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border);"><code>retriever.retrieve</code></td><td style="padding:8px;border-bottom:1px solid var(--border);">向量检索 CPU 密集</td><td style="padding:8px;border-bottom:1px solid var(--border);"><code>asyncio.to_thread</code></td></tr>
+<tr><td style="padding:8px;"><code>reranker.rerank</code></td><td style="padding:8px;">Cross-Encoder 模型推理</td><td style="padding:8px;"><code>asyncio.to_thread</code></td></tr>
+</table>
+
+<!-- ============ 状态管理 ============ -->
+<h2>六、"状态管理"指什么</h2>
+
+<div class="seg">
+  <div class="cap">项目里"状态"分三层</div>
+  <div class="body">
+    <h4>① 单次请求内的临时状态：<code>AgentState(TypedDict)</code></h4>
+    <p>上面 <code>state_in</code> 那个字典。一次问答用完就丢，包含 messages/plan/retrieved/draft/final/trace/retry_count 等字段。LangGraph 在节点间传递的就是它。</p>
+
+    <h4>② 多轮对话关联：<code>session_id</code></h4>
+    <p>第 227 行：<code>sid = req.session_id or ("sess_" + uuid.uuid4().hex[:8])</code>。<br>
+    用户连续问多句话时，用 session_id 把它们串起来——这是"会话级状态"。</p>
+
+    <h4>③ 跨重启持久化：<code>SQLAlchemy</code></h4>
+    <p>对话历史最终要落库（重启不丢），用 <code>db/models.py</code> 的 <code>Message</code> 模型存到 SQLite/Postgres。这是"持久化状态"。</p>
+
+    <div class="note">三层从短到长：内存(TypedDict) → 会话(session_id) → 数据库(SQLAlchemy)。对应"瞬时 / 会话 / 持久"三种生命周期。</div>
+  </div>
+</div>
+
+<!-- ============ 事件类型 ============ -->
+<h2>七、SSE 推给前端的 5 种事件类型</h2>
+
+<table style="width:100%;border-collapse:collapse;font-size:13.5px;margin:10px 0;">
+<tr><th style="text-align:left;padding:8px;border-bottom:1px solid var(--border);color:var(--muted);">type</th><th style="text-align:left;padding:8px;border-bottom:1px solid var(--border);color:var(--muted);">何时推</th><th style="text-align:left;padding:8px;border-bottom:1px solid var(--border);color:var(--muted);">内容</th></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border);"><code>source</code></td><td style="padding:8px;border-bottom:1px solid var(--border);">RAG 分支检索完</td><td style="padding:8px;border-bottom:1px solid var(--border);">检索到的文档片段 + score</td></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border);"><code>trace</code></td><td style="padding:8px;border-bottom:1px solid var(--border);">Agent 每跑完一个节点</td><td style="padding:8px;border-bottom:1px solid var(--border);">该步的 role + content（planner 决策/retriever 结果等）</td></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border);"><code>token</code></td><td style="padding:8px;border-bottom:1px solid var(--border);">LLM 流式输出 / Agent 收尾</td><td style="padding:8px;border-bottom:1px solid var(--border);">一段文本 token</td></tr>
+<tr><td style="padding:8px;border-bottom:1px solid var(--border);"><code>done</code></td><td style="padding:8px;border-bottom:1px solid var(--border);">流结束</td><td style="padding:8px;border-bottom:1px solid var(--border);">空</td></tr>
+<tr><td style="padding:8px;"><code>error</code></td><td style="padding:8px;">任意步骤出错</td><td style="padding:8px;">错误消息</td></tr>
+</table>
+
+<p class="mut">前端用 <code>EventSource</code> 监听，按 <code>type</code> 字段分发处理：trace 显示在"思考过程"面板，token 拼到回答框，done 关闭连接。</p>
+
+<!-- ============ 面试话术 ============ -->
+<h2>八、面试时怎么说（背熟）</h2>
+
+<div class="takeaway">
+<b>30 秒版</b>（一句话）：<br>
+"FastAPI 是异步框架，但 LangGraph 和 LangChain SDK 是同步阻塞的，直接调会卡死事件循环。我用线程跑同步图 + queue + asyncio.to_thread 桥接——子线程每跑完一个节点把 trace 喂进队列，主线程事件循环异步取队列再 yield 给前端 SSE，做到不阻塞 + 真分步反馈。"
+</div>
+
+<div class="takeaway">
+<b>60 秒版</b>（讲清原理）：<br>
+"FastAPI 靠一个事件循环处理所有请求，它就像只有一个服务员。如果我直接 <code>await graph.stream()</code>，因为 graph.stream 是同步的，会把这个服务员卡住，<u>整个服务器对所有用户无响应</u>。解法是开一个子线程跑同步的 graph——子线程阻塞没关系，主线程不受影响。子线程每跑完一个节点（Planner/Retriever/Coder/Reviewer）就把 trace 通过 <code>queue.Queue</code> 推过去，主线程用 <code>await asyncio.to_thread(q.get)</code> 异步取队列——<code>to_thread</code> 把阻塞的 q.get 丢到线程池，await 期间事件循环释放能服务别的用户，队列有东西了再回来 yield 给前端 SSE。这样做到真分步反馈，前端能看到 Agent 每一步在干什么。所有 CPU 密集调用（检索/嵌入/重排）也都用 <code>asyncio.to_thread</code> 卸线程池——这是异步后端的铁律。状态分三层：单次请求用 TypedDict、多轮用 session_id、持久化用 SQLAlchemy。"
+</div>
+
+<!-- ============ 速记 ============ -->
+<h2>九、必背的 5 个关键点</h2>
+<div class="takeaway">
+<ol>
+  <li><b>问题本质</b>：FastAPI 异步框架 + LangGraph/LangChain 同步 SDK = 直接调会阻塞事件循环</li>
+  <li><b>解法三件套</b>：<code>threading.Thread</code>（跑同步图）+ <code>queue.Queue</code>（跨线程传数据）+ <code>asyncio.to_thread</code>（主线程异步取队列不阻塞）</li>
+  <li><b>to_thread 是灵魂</b>：把阻塞的 q.get 丢线程池，await 期间事件循环释放能服务别的用户</li>
+  <li><b>trace 增量推送</b>：<code>curr_trace[last_trace_len:]</code> 只取新增，避免重复推老记录</li>
+  <li><b>状态三层</b>：TypedDict（瞬时）/ session_id（会话）/ SQLAlchemy（持久）</li>
+</ol>
+</div>
+
+<p class="mut">面试官追问"为什么不用 asyncio.Queue"——答：子线程跑同步代码不能 await，asyncio.Queue 的 put/get 都是协程，子线程没法用；queue.Queue 是线程通用的，子线程也能 put。</p>
+
+<p class="mut" style="margin-top:14px">追问"为什么用 SSE 不用 WebSocket"——答：问答是单向服务端推客户端，SSE 够用且更简单（HTTP 协议、自动重连、浏览器原生 EventSource）；WebSocket 适合双向实时通信场景。</p>
+
+<footer>SSE 流式 + 线程桥接零基础拆解 · 基于 chat.py + streaming.py 真实源码</footer>
+
+</div>
+</body>
+</html>

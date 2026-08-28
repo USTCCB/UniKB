@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 阶段1 · 入库链路深度详解（逐文件 + 全量注释 + 数据追迹）</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#0a0e14; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --purple:#bc8cff; --red:#ff7b72; --cyan:#39c5cf;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.7;padding:30px 34px 80px;max-width:1180px;margin:0 auto}
+  h1{font-size:24px;margin:0 0 4px;padding-bottom:12px;border-bottom:2px solid var(--border)}
+  h2{font-size:19px;margin:38px 0 12px;color:var(--blue);border-left:4px solid var(--blue);padding-left:10px}
+  h3{font-size:15px;color:var(--purple);margin:22px 0 8px}
+  h4{font-size:13.5px;color:var(--cyan);margin:16px 0 6px}
+  p{margin:9px 0}
+  .lead{color:var(--muted);font-size:14px;margin-bottom:6px}
+  .file{display:inline-block;background:var(--panel);border:1px solid var(--border);
+    border-radius:6px;padding:2px 9px;font-family:"SF Mono",Consolas,monospace;font-size:12.5px;color:var(--green)}
+  .step{display:inline-block;min-width:22px;height:22px;line-height:22px;text-align:center;
+    background:var(--blue);color:#04111f;font-weight:700;border-radius:50%;font-size:12px;margin-right:6px}
+  pre{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:14px 16px;
+    overflow:auto;font-family:"SF Mono",Consolas,monospace;font-size:12.3px;line-height:1.55;color:#c9d1d9}
+  code{background:#21262d;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12.5px;color:#79c0ff}
+  .note{background:rgba(210,153,34,.12);border:1px solid rgba(210,153,34,.4);border-radius:8px;
+    padding:11px 15px;font-size:13px;margin:12px 0}
+  .key{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.4);border-radius:8px;
+    padding:11px 15px;font-size:13px;margin:12px 0}
+  .warn{background:rgba(255,123,114,.12);border:1px solid rgba(255,123,114,.4);border-radius:8px;
+    padding:11px 15px;font-size:13px;margin:12px 0}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:840px){.grid{grid-template-columns:1fr}}
+  table{border-collapse:collapse;width:100%;font-size:12.8px;margin:12px 0}
+  th,td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel);color:var(--muted)}
+  td code{font-size:12px}
+  ul{margin:8px 0;padding-left:20px}
+  li{margin:5px 0}
+  .tag{display:inline-block;font-size:11px;padding:1px 8px;border-radius:10px;margin-right:6px}
+  .t-blue{background:rgba(88,166,255,.15);color:#79c0ff}
+  .t-green{background:rgba(63,185,80,.15);color:#3fb950}
+  .t-amber{background:rgba(210,153,34,.15);color:#d29922}
+  .t-red{background:rgba(255,123,114,.15);color:#ff7b72}
+  .t-purple{background:rgba(188,140,255,.15);color:#bc8cff}
+  .codewrap{position:relative}
+  .callout-row{display:flex;gap:10px;align-items:flex-start;padding:8px 12px;background:var(--panel);
+    border:1px solid var(--border);border-left:3px solid var(--green);border-radius:6px;margin:8px 0;font-size:13px}
+  svg{display:block;margin:14px auto;background:var(--panel);border:1px solid var(--border);border-radius:10px}
+  .toc{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 20px;font-size:13.5px}
+  .toc a{color:var(--blue);text-decoration:none}
+  .toc a:hover{text-decoration:underline}
+  .small{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+
+<h1>UniKB · 阶段1 入库链路 · 深度详解</h1>
+<p class="lead">从「一次 HTTP 上传」到「向量 + BM25 双索引落盘」的完整代码路径，逐文件全量注释 + 真实数据追迹。
+入口在 <code>backend/app/api/documents.py::upload_document</code>，内核在 <code>backend/app/rag/</code>。这是比 <code>stage1_ingest_guide.html</code> 更详细的一版。</p>
+
+<div class="toc">
+<strong>目录</strong>
+<ol>
+  <li><a href="#flow">总览：一张图看完整条链路</a></li>
+  <li><a href="#orch">编排入口 documents.py（含 _save_upload_bounded / _enrich_chunks）</a></li>
+  <li><a href="#parser">① 解析 parser.py</a></li>
+  <li><a href="#cleaner">② 清洗 cleaner.py（44 条规则 + 幂等）</a></li>
+  <li><a href="#chunker">③ 切分 chunker.py（自适应 + overlap 机制图）</a></li>
+  <li><a href="#meta">④ 元数据增强 metadata.py（HyDE 限流）</a></li>
+  <li><a href="#embed">⑤ 向量化 embedding.py（真/假双实现）</a></li>
+  <li><a href="#vector">⑥ 落库 vector_store.py（sanitize_metadata 坑位表）</a></li>
+  <li><a href="#bm25">⑦ 落库 bm25_store.py（惰性重建 + 持久化）</a></li>
+  <li><a href="#fanout">⑧ 扇出：HybridRetriever.add_documents_async</a></li>
+  <li><a href="#trace">⑨ 完整追迹：一篇真实文档如何走完</a></li>
+  <li><a href="#config">⑩ 调优开关速查表（config.py 全量）</a></li>
+  <li><a href="#pit">⑪ 易踩坑对照表（扩展版）</a></li>
+  <li><a href="#verify">⑫ 如何验证这条链路</a></li>
+</ol>
+</div>
+
+<!-- ============ 0. 总览 ============ -->
+<h2 id="flow">0. 总览：一张图看完整条链路</h2>
+<p>上传接口是<strong>编排层</strong>（管鉴权 / ACL / 限流 / 错误码），真正的解析、清洗、切分在 <code>app/rag/</code> 里被它调用。注意落库不是 upload 直接写两个 store，而是经 <code>HybridRetriever.add_documents_async</code> 扇出。</p>
+<svg width="840" height="560" viewBox="0 0 840 560" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,PingFang SC,sans-serif">
+  <defs>
+    <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L8,3 L0,6 z" fill="#58a6ff"/>
+    </marker>
+    <style>
+      .box{fill:#161b22;stroke:#30363d;stroke-width:1.2}
+      .act{fill:#1f6feb22;stroke:#58a6ff}
+      .io{fill:#3fb95022;stroke:#3fb950}
+      .sto{fill:#bc8cff22;stroke:#bc8cff}
+      .t{fill:#e6edf3;font-size:12.5px}
+      .ts{fill:#8b949e;font-size:10.5px}
+      .ln{stroke:#58a6ff;stroke-width:1.4;fill:none}
+    </style>
+  </defs>
+  <!-- HTTP 入口 -->
+  <rect class="box act" x="300" y="14" width="240" height="46" rx="9"/>
+  <text class="t" x="420" y="36" text-anchor="middle">POST /api/v1/documents/upload</text>
+  <text class="ts" x="420" y="52" text-anchor="middle">鉴权 + ACL(ensure_kb_for_write) + kb_id 白名单校验</text>
+
+  <!-- 落盘 -->
+  <rect class="box io" x="300" y="86" width="240" height="42" rx="9"/>
+  <text class="t" x="420" y="104" text-anchor="middle">_save_upload_bounded</text>
+  <text class="ts" x="420" y="120" text-anchor="middle">1MB 流式写盘 + 边写边计大小 → 超限 413</text>
+
+  <!-- parse -->
+  <rect class="box" x="300" y="156" width="240" height="40" rx="9"/>
+  <text class="t" x="420" y="181" text-anchor="middle">parser.parse → raw 文本</text>
+  <!-- clean -->
+  <rect class="box" x="300" y="218" width="240" height="40" rx="9"/>
+  <text class="t" x="420" y="243" text-anchor="middle">cleaner.clean → 去噪文本</text>
+  <!-- chunk -->
+  <rect class="box" x="300" y="280" width="240" height="40" rx="9"/>
+  <text class="t" x="420" y="305" text-anchor="middle">chunker.split → List[Chunk]</text>
+  <!-- enrich -->
+  <rect class="box" x="300" y="342" width="240" height="40" rx="9"/>
+  <text class="t" x="420" y="367" text-anchor="middle">enrich (HyDE) → 补 metadata</text>
+
+  <!-- fanout -->
+  <rect class="box act" x="300" y="404" width="240" height="40" rx="9"/>
+  <text class="t" x="420" y="429" text-anchor="middle">retriever.add_documents_async</text>
+
+  <!-- 两条分支 -->
+  <rect class="box sto" x="70" y="470" width="260" height="62" rx="9"/>
+  <text class="t" x="200" y="492" text-anchor="middle">ChromaStore.add (向量)</text>
+  <text class="ts" x="200" y="508" text-anchor="middle">embedding.embed(documents)</text>
+  <text class="ts" x="200" y="522" text-anchor="middle">→ cosine upsert → data/chroma</text>
+
+  <rect class="box sto" x="510" y="470" width="260" height="62" rx="9"/>
+  <text class="t" x="640" y="492" text-anchor="middle">BM25Store.add (词项)</text>
+  <text class="ts" x="640" y="508" text-anchor="middle">append docs + dirty=True</text>
+  <text class="ts" x="640" y="522" text-anchor="middle">→ pickle → data/bm25_{kb}.pkl</text>
+
+  <!-- 连线 -->
+  <path class="ln" d="M420,60 L420,86" marker-end="url(#arr)"/>
+  <path class="ln" d="M420,128 L420,156" marker-end="url(#arr)"/>
+  <path class="ln" d="M420,196 L420,218" marker-end="url(#arr)"/>
+  <path class="ln" d="M420,258 L420,280" marker-end="url(#arr)"/>
+  <path class="ln" d="M420,320 L420,342" marker-end="url(#arr)"/>
+  <path class="ln" d="M420,382 L420,404" marker-end="url(#arr)"/>
+  <path class="ln" d="M420,444 L420,470 L260,470" marker-end="url(#arr)"/>
+  <path class="ln" d="M420,444 L420,470 L580,470" marker-end="url(#arr)"/>
+  <!-- 线程池标注 -->
+  <text class="ts" x="558" y="172" fill="#d29922">↑ asyncio.to_thread</text>
+  <text class="ts" x="558" y="234" fill="#d29922">↑ 全卸线程池</text>
+  <text class="ts" x="558" y="296" fill="#d29922">↑ 防阻塞事件循环</text>
+</svg>
+<div class="key">📌 一句话记忆：<strong>上传接口 = 鉴权 → ACL → 流式落盘 → 调 rag/ 内核(解析/清洗/切分/增强) → 经 HybridRetriever 扇出写双索引</strong>，全程异步卸线程池 + 错误码分级（400/403/413/500）+ 零外部依赖降级。</div>
+
+<!-- ============ 1. 编排入口 ============ -->
+<h2 id="orch">1. 编排入口 documents.py（最适合先读的文件）</h2>
+<p><span class="file">backend/app/api/documents.py</span>。它把"上传→解析→清洗→切分→增强→落库"串成一条流水线，并叠加服务端该操心的事：鉴权、ACL、限流、错误处理。下面把三个关键函数和主入口逐段拆开。</p>
+
+<h3>1.1 常量与路由</h3>
+<pre>UPLOAD_DIR = Path("./data/uploads")                       # 原始文件落盘目录
+router = APIRouter(prefix="/api/v1/documents", tags=["documents"])  # 路由前缀
+
+def _ensure_upload_dir() -> Path:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)         # 每次请求才建目录
+    return UPLOAD_DIR                                     # 兼容测试时 chdir 到临时目录</pre>
+<div class="callout-row"><span>为什么目录每次请求才创建？</span><span>测试会把 cwd 切到临时目录，若在模块加载时定死路径，测试会找不到。这是一个务实的小兼容技巧。</span></div>
+
+<h3>1.2 _UploadTooLarge（自定义异常）</h3>
+<p>唯一目的：把"超限"和"其他 IO 错误"区分开，路由里 <code>except _UploadTooLarge</code> 专门映射成 <strong>413</strong>，其他异常走 500。</p>
+<pre>class _UploadTooLarge(Exception):
+    def __init__(self, size: int, limit: int):
+        self.size = size; self.limit = limit
+        super().__init__(f"upload too large: {size} > {limit}")</pre>
+
+<h3>1.3 _save_upload_bounded —— 防 OOM 的流式落盘（整段最该学）</h3>
+<pre>def _save_upload_bounded(file: UploadFile, dest: Path, limit: int) -> int:
+    total = 0
+    chunk = 1024 * 1024                                   # 1MB 一块循环读
+    try:
+        with dest.open("wb") as f:
+            while True:
+                buf = file.file.read(chunk)
+                if not buf: break                          # 读完
+                total += len(buf)
+                if total &gt; limit:                          # 一旦超额立刻抛, 不再消耗输入流
+                    raise _UploadTooLarge(total, limit)
+                f.write(buf)
+    except _UploadTooLarge:
+        try: dest.unlink(missing_ok=True)                 # 清理半成品, 不留垃圾文件
+        except Exception: pass
+        raise
+    except Exception:
+        try: dest.unlink(missing_ok=True)
+        except Exception: pass
+        raise
+    return total</pre>
+<div class="callout-row"><span>三个设计要点</span><span>① 不用 <code>file.read()</code> 一次读进内存（大文件爆内存）；② 超 <code>limit</code> 立即停止，让上游尽早失败；③ 任何异常都 <code>unlink</code> 清理半成品。</span></div>
+
+<h3>1.4 _enrich_chunks —— 入库侧 HyDE 的限流核心</h3>
+<pre>async def _enrich_chunks(chunks, enhancer: MetadataEnhancer, settings) -> None:
+    llm = None
+    max_llm = getattr(settings, "hyde_index_max_chunks", 0) or 0   # 默认 20
+    if settings.hyde_enabled and max_llm &gt; 0:
+        try:
+            from app.agents.llm_router import get_llm_text_callable
+            llm = get_llm_text_callable()                          # 拿到文本适配器
+        except Exception as e:                                     # 缺 key/离线/测试 → 静默降级
+            logger.info(f"HyDE indexing falls back to extractive (no LLM): {e}")
+            llm = None
+    if llm is None:                                                # 无 LLM: 全部抽取式回退
+        for c in chunks:
+            c.metadata |= enhancer.enrich_with_hyde(c.text, llm=None)
+        return
+    sem = asyncio.Semaphore(max(1, getattr(settings, "hyde_index_concurrency", 4)))  # 并发 4
+    async def _one(c, use_llm: bool):
+        if not use_llm:
+            c.metadata |= enhancer.enrich_with_hyde(c.text, llm=None)
+            return
+        async with sem:
+            meta = await asyncio.to_thread(enhancer.enrich_with_hyde, c.text, llm)  # 卸线程池
+        c.metadata |= meta
+    await asyncio.gather(*(_one(c, i &lt; max_llm) for i, c in enumerate(chunks)))  # 前 N 个走 LLM</pre>
+<div class="warn">⚠️ <strong>为什么只给前 N 个 chunk 走 LLM？</strong>入库侧 HyDE 是"每 chunk 一次 LLM 调用"。一个 200 chunk 的文档全量跑 = 分钟级延迟 + 200 次计费。所以只对<strong>文档开头前 20 个 chunk</strong>（信息密度最高、最可能被命中）生成真实假设问题，其余回退首句摘要。拿不到 LLM 时整段降级抽取式，保证入库"零外部依赖"。</div>
+
+<h3>1.5 主入口 upload_document 逐步</h3>
+<pre>@router.post("/upload", response_model=DocumentUploadResponse, summary="上传文档并自动入库")
+async def upload_document(
+    file: UploadFile = File(...),
+    kb_id: str = Query("default", ...),
+    kb_id_form: str | None = Form(default=None, alias="kb_id"),
+    user: str = Depends(get_current_user),               # Bearer 优先, 回退 HttpOnly cookie
+):
+    resolved_kb_id = kb_id_form if kb_id_form is not None else kb_id   # form 优先于 query
+    kb_id = resolved_kb_id
+    if not file.filename: raise HTTPException(400, "未提供文件名")
+    suffix = Path(file.filename).suffix.lower()
+    if suffix not in DocumentParser.SUPPORTED: raise HTTPException(400, f"不支持的文件类型: {suffix}")
+
+    ensure_kb_for_write(kb_id, user)                     # ACL: 公共 kb→403; 私有非你→403; 不存在→自动建
+
+    settings = get_settings()
+    doc_id = f"doc_{uuid.uuid4().hex[:12]}"              # 12 位十六进制短 id
+    dest = _ensure_upload_dir() / f"{doc_id}{suffix}"
+    try:
+        await asyncio.to_thread(_save_upload_bounded, file, dest, settings.upload_max_bytes)   # 超限→413
+    except _UploadTooLarge as e:
+        raise HTTPException(413, f"文件过大: {e.size} 字节, 上限 {e.limit} 字节")
+
+    try:
+        raw = await asyncio.to_thread(DocumentParser().parse, str(dest))         # 解析
+        if not raw.strip(): raise HTTPException(400, "文档内容为空或解析失败")
+        text = await asyncio.to_thread(DocumentCleaner(enabled=settings.cleaner_enabled).clean, raw)  # 清洗
+        if not text.strip(): raise HTTPException(400, "清洗后文档内容为空")
+        chunks = await asyncio.to_thread(TextChunker(
+            adaptive=settings.adaptive_chunking_enabled,
+            adaptive_chunk_size=settings.adaptive_chunk_size,
+            adaptive_short_doc_chars=settings.adaptive_short_doc_chars).split, text, doc_id=doc_id)   # 切分
+        if not chunks: raise HTTPException(400, "切片为空")
+        enhancer = MetadataEnhancer(hyde_enabled=settings.hyde_enabled)
+        await _enrich_chunks(chunks, enhancer, settings)                            # 元数据增强
+        retriever = get_retriever(kb_id)
+        ids    = [c.metadata["chunk_id"] for c in chunks]
+        docs   = [c.text for c in chunks]
+        metas  = [c.metadata | {"filename": file.filename, "user": user} for c in chunks]
+        await retriever.add_documents_async(ids=ids, documents=docs, metadatas=metas)   # 落库(扇出)
+        return DocumentUploadResponse(doc_id=doc_id, filename=file.filename,
+                                      chunks=len(chunks), status="indexed",
+                                      message=f"成功入库 {len(chunks)} 个 chunk")
+    except HTTPException:
+        raise                                                       # HTTPException 不上抛成 500
+    except Exception as e:
+        logger.exception(f"Upload failed: {e}")
+        raise HTTPException(500, f"入库失败: {e}")</pre>
+<div class="callout-row"><span>错误码分级</span><span>400（类型/内容空）/ 403（ACL 越权）/ 413（超限）/ 500（其他）。注意整段被 try 包住，但 <code>HTTPException</code> 不会被误吞成 500。</span></div>
+
+<h3>1.6 list / delete（确认入库 & 清理）</h3>
+<pre>@router.get("/list")
+async def list_documents(kb_id="default", user=Depends(get_current_user)):
+    ensure_kb_for_read(kb_id, user)                       # 公共 kb 放行; 私有 kb 需 owner
+    retriever = get_retriever(kb_id)
+    return {"kb_id": kb_id,
+            "bm25_count": retriever.bm25_store.count(),
+            "vector_count": retriever.vector_store.count()}
+
+@router.delete("/{doc_id}")
+async def delete_document(doc_id, kb_id="default", user=Depends(get_current_user)):
+    ensure_kb_for_write(kb_id, user)
+    retriever = get_retriever(kb_id)
+    deleted = await asyncio.to_thread(retriever.delete_by_doc_id, doc_id)   # 按 doc_id 删所有 chunk
+    if deleted == 0: raise HTTPException(404, "文档不存在或已删除")
+    for f in _ensure_upload_dir().glob(f"{doc_id}.*"):                     # 顺手删原始上传文件
+        await asyncio.to_thread(f.unlink)
+    return {"status": "deleted", "doc_id": doc_id, "chunks_deleted": deleted}</pre>
+<div class="key">📌 删除后 BM25 标 <code>dirty=True</code>，<strong>下次 query 才惰性重建</strong>——避免删除时立即重建拖慢响应。</div>
+
+<!-- ============ 2. parser ============ -->
+<h2 id="parser"><span class="step">①</span>解析 — parser.py</h2>
+<p><span class="file">app/rag/parser.py</span> · <code>DocumentParser</code>。按后缀分发到不同解析器，<strong>全部惰性 import</strong>，缺失依赖不崩。</p>
+<pre>class DocumentParser:
+    SUPPORTED = {".pdf", ".md", ".markdown", ".txt", ".docx", ".png", ".jpg", ".jpeg"}
+
+    def parse(self, file_path: str) -> str:
+        p = Path(file_path); suffix = p.suffix.lower()
+        if suffix not in self.SUPPORTED: raise ValueError(f"Unsupported file type: {suffix}")
+        try:
+            if suffix == ".pdf":                       return self._parse_pdf(p)
+            if suffix in {".md", ".markdown"}:         return p.read_text(encoding="utf-8", errors="ignore")
+            if suffix == ".txt":                       return p.read_text(encoding="utf-8", errors="ignore")
+            if suffix == ".docx":                      return self._parse_docx(p)
+            if suffix in {".png", ".jpg", ".jpeg"}:    return self._parse_image_ocr(p)
+        except Exception as e:
+            logger.exception(f"Parse failed: {file_path}: {e}"); raise
+        return ""
+
+    def _parse_pdf(self, p):                          # 逐页抽取, 页间 \n\n 拼接
+        from pypdf import PdfReader
+        reader = PdfReader(str(p)); texts = []
+        for page in reader.pages:
+            try: t = page.extract_text() or ""
+            except Exception: t = ""
+            if t.strip(): texts.append(t)
+        return "\n\n".join(texts)
+
+    def _parse_docx(self, p):                         # 取非空段落, \n\n 拼接
+        from docx import Document
+        doc = Document(str(p))
+        return "\n\n".join(par.text for par in doc.paragraphs if par.text.strip())
+
+    def _parse_image_ocr(self, p):                     # 容错: OCR 不可用 → 返回空
+        try:
+            import pytesseract
+            from PIL import Image
+            img = Image.open(str(p))
+            return pytesseract.image_to_string(img, lang="chi_sim+eng")
+        except Exception as e:
+            logger.warning(f"OCR unavailable: {e}; return empty"); return ""</pre>
+<div class="callout-row"><span>三个要点</span><span>① 支持 8 种后缀；② PDF 用 <code>pypdf</code> 逐页（单页失败不中断整篇）；③ 图片 OCR 不可用时返回空串——后续"清洗后为空"会拦成 400，不让空文档进索引。</span></div>
+
+<!-- ============ 3. cleaner ============ -->
+<h2 id="cleaner"><span class="step">②</span>清洗 — cleaner.py（质量调优的 60% 在此）</h2>
+<p><span class="file">app/rag/cleaner.py</span> · <code>DocumentCleaner</code>。核心是 <code>_STEPS</code> 列表，存 44 条 <code>(正则, 替换串)</code>（注释说 42，实际 <code>rule_count = len(_STEPS)+2 = 44</code>）。<strong>顺序很重要：先去标记语言/结构噪声，再做空白归一，最后兜底。</strong></p>
+
+<h3>3.1 _STEPS 全量规则表（按执行顺序）</h3>
+<table>
+<tr><th>#</th><th>阶段</th><th>正则常量</th><th>替换</th><th>作用</th></tr>
+<tr><td>1</td><td>标记</td><td><code>_RE_HTML_COMMENT</code></td><td>""</td><td>HTML 注释 <code>&lt;!-- --&gt;</code></td></tr>
+<tr><td>2</td><td>标记</td><td><code>_RE_CDATA</code></td><td>""</td><td>CDATA 段</td></tr>
+<tr><td>3</td><td>标记</td><td><code>_RE_HTML_TAG</code></td><td>" "</td><td>HTML 标签（排除 <code>&lt;URL&gt;/&lt;EMAIL&gt;</code>）</td></tr>
+<tr><td>4</td><td>标记</td><td><code>_RE_HTML_ENTITY</code></td><td>" "</td><td><code>&amp;nbsp;</code> 等实体</td></tr>
+<tr><td>5</td><td>标记</td><td><code>_RE_MD_CODE_FENCE</code></td><td>" "</td><td>```代码块```</td></tr>
+<tr><td>6</td><td>标记</td><td><code>_RE_MD_IMAGE</code></td><td>""</td><td><code>![alt](url)</code> 删</td></tr>
+<tr><td>7</td><td>标记</td><td><code>_RE_MD_LINK</code></td><td><code>\1</code></td><td><code>[文本](url)</code>→文本</td></tr>
+<tr><td>8</td><td>标记</td><td><code>_RE_MD_INLINE_CODE</code></td><td><code>\1</code></td><td><code>`x`</code>→x</td></tr>
+<tr><td>9</td><td>标记</td><td><code>_RE_MD_BOLD_ITALIC</code></td><td><code>\1</code></td><td><code>**x**</code>→x</td></tr>
+<tr><td>10</td><td>标记</td><td><code>_RE_MD_TABLE_SEP</code></td><td>""</td><td>表格分隔行 <code>|---|</code></td></tr>
+<tr><td>11</td><td>标记</td><td><code>_RE_MD_TABLE_PIPE</code></td><td>" "</td><td>孤立表格竖线</td></tr>
+<tr><td>12</td><td>标记</td><td><code>_RE_MD_HEADING</code></td><td>""</td><td>标题 <code># </code></td></tr>
+<tr><td>13</td><td>标记</td><td><code>_RE_MD_BLOCKQUOTE</code></td><td>""</td><td>引用 <code>&gt; </code></td></tr>
+<tr><td>14</td><td>标记</td><td><code>_RE_MD_HR</code></td><td>""</td><td>Markdown 分隔线</td></tr>
+<tr><td>15</td><td>标记</td><td><code>_RE_LATEX_DISPLAY</code></td><td>" "</td><td>块级 <code>$$...$$</code></td></tr>
+<tr><td>16</td><td>标记</td><td><code>_RE_LATEX_MATH</code></td><td>" "</td><td>行内 <code>$...$</code></td></tr>
+<tr><td>17</td><td>标记</td><td><code>_RE_LATEX_ENV</code></td><td>" "</td><td><code>\begin{}...\end{}</code></td></tr>
+<tr><td>18</td><td>标记</td><td><code>_RE_LATEX_COMMENT</code></td><td>""</td><td>LaTeX <code>%</code> 注释</td></tr>
+<tr><td>19</td><td>标记</td><td><code>_RE_LATEX_CMD</code></td><td>" "</td><td>LaTeX 命令 <code>\cmd</code></td></tr>
+<tr><td>20</td><td>控制</td><td><code>_RE_CONTROL</code></td><td>""</td><td>NUL/C0/C1 控制字符</td></tr>
+<tr><td>21</td><td>控制</td><td><code>_RE_ZERO_WIDTH</code></td><td>""</td><td>零宽空格/连字/BOM/软连字符</td></tr>
+<tr><td>22</td><td>控制</td><td><code>_RE_ZWSP_VARIANT</code></td><td>""</td><td>零宽空格变体</td></tr>
+<tr><td>23</td><td>控制</td><td><code>_RE_TAB</code></td><td>" "</td><td>Tab → 空格</td></tr>
+<tr><td>24</td><td>结构</td><td><code>_RE_PAGE_NUM</code></td><td>""</td><td><code>第 N 页</code> / <code>page N</code></td></tr>
+<tr><td>25</td><td>结构</td><td><code>_RE_FOOTNOTE_MARK</code></td><td>""</td><td>上标脚注 ¹²³</td></tr>
+<tr><td>26</td><td>结构</td><td><code>_RE_FOOTNOTE_BRACKET</code></td><td>""</td><td><code>[12]</code> 脚注</td></tr>
+<tr><td>27</td><td>结构</td><td><code>_RE_TOC_DOTS</code></td><td>""</td><td>目录点线 <code>.....12</code></td></tr>
+<tr><td>28</td><td>结构</td><td><code>_RE_SEPARATOR_LINE</code></td><td>""</td><td>连续分隔线 <code>-----</code></td></tr>
+<tr><td>29</td><td>结构</td><td><code>_RE_BROKEN_FRAGMENT</code></td><td>""</td><td>行尾孤立项目符号</td></tr>
+<tr><td>30</td><td>结构</td><td><code>_RE_EMPTY_PAREN</code></td><td>""</td><td>空括号 <code>()</code></td></tr>
+<tr><td>31</td><td>空白</td><td><code>_RE_FULLWIDTH_SPACE</code></td><td>" "</td><td>全角空格 → 半角</td></tr>
+<tr><td>32</td><td>空白</td><td><code>_RE_URL</code></td><td>" &lt;URL&gt; "</td><td>URL → 占位符</td></tr>
+<tr><td>33</td><td>空白</td><td><code>_RE_EMAIL</code></td><td>" &lt;EMAIL&gt; "</td><td>邮箱 → 占位符</td></tr>
+<tr><td>34</td><td>空白</td><td><code>_RE_TRAILING_SPACE</code></td><td>""</td><td>行尾空格</td></tr>
+<tr><td>35</td><td>空白</td><td><code>_RE_LEADING_SPACE_LINE</code></td><td>""</td><td>行首空格</td></tr>
+<tr><td>36</td><td>空白</td><td><code>_RE_ISOLATED_PUNCT</code></td><td>""</td><td>孤立标点行尾</td></tr>
+<tr><td>37</td><td>空白</td><td><code>_RE_MULTI_DOT</code></td><td>"..."</td><td>多余点</td></tr>
+<tr><td>38</td><td>空白</td><td><code>_RE_MULTI_SPACE</code></td><td>" "</td><td>连续空格</td></tr>
+<tr><td>39</td><td>空白</td><td><code>_RE_SPACE_BEFORE_CJK_PUNCT</code></td><td>""</td><td>中文标点前空格</td></tr>
+<tr><td>40</td><td>空白</td><td><code>_RE_MULTI_NEWLINE</code></td><td>"\n\n"</td><td>连续空行折叠</td></tr>
+<tr><td>41</td><td>收尾</td><td><code>_RE_SECTION_NUM</code>（lambda）</td><td>rstrip+" "</td><td>章节号前缀多余空格</td></tr>
+<tr><td>42</td><td>收尾</td><td><code>re.sub(r"\n[ \t]+\n")</code></td><td>"\n\n"</td><td>行内缩进空行折叠</td></tr>
+</table>
+
+<h3>3.2 clean() 主函数</h3>
+<pre>def clean(self, text: str) -> str:
+    if not self.enabled or not text:
+        return (text or "").strip()          # 开关关 / 空文本: 直接返回去空白
+    out = text
+    for pattern, repl in self._STEPS:        # 严格按上面顺序执行
+        out = pattern.sub(repl, out)
+    out = _RE_SECTION_NUM.sub(lambda m: m.group(0).rstrip() + " ", out)  # 收尾1
+    out = re.sub(r"\n[ \t]+\n", "\n\n", out)                          # 收尾2
+    return out.strip()
+
+@property
+def rule_count(self) -> int:
+    return len(self._STEPS) + 2             # 注释说 42, 实际 44 (含两步收尾)</pre>
+
+<div class="note">⚠️ <strong>幂等性（最关键的设计点）</strong>：清洗器自己会把 URL/邮箱替换成 <code>&lt;URL&gt;</code>/<code>&lt;EMAIL&gt;</code> 占位符。所以 <code>_RE_HTML_TAG = &lt;(?!URL&gt;|EMAIL&gt;)[^&gt;]+&gt;</code> 用<strong>负向先行断言</strong>，避免第二次 clean 把占位符当 HTML 标签抹掉。这是"对同一文本多次 clean 结果一致"的保证——否则重跑清洗会破坏已入库数据。</div>
+
+<h3>3.3 真实清洗前后对比</h3>
+<pre>【清洗前】原始 PDF 文本（含噪声）
+─────────────────────────────────────
+第 3 页
+&lt;div class="note"&gt;重要提示&lt;/div&gt;
+请访问 https://example.com/docs 或 发邮件到&nbsp;support@example.com 了解详情。
+**摘要**：本产品支持 **多租户** 隔离......详见 1.2 权限模型
+[1] 参见官方白皮书。
+=================================
+
+【清洗后】
+─────────────────────────────────────
+重要提示
+请访问 &lt;URL&gt; 或 发邮件到 &lt;EMAIL&gt; 了解详情。
+摘要：本产品支持 多租户 隔离...详见 1.2 权限模型
+参见官方白皮书。</pre>
+
+<!-- ============ 4. chunker ============ -->
+<h2 id="chunker"><span class="step">③</span>切分 — chunker.py（自适应 + overlap 机制）</h2>
+<p><span class="file">app/rag/chunker.py</span> · <code>TextChunker</code>。LangChain 式递归切分，分隔符优先级从粗到细；并支持"短文档整篇、长文档放大 chunk_size"。</p>
+
+<h3>4.1 分隔符与自适应参数</h3>
+<pre>self.separators = ["\n\n", "\n", "。", "！", "？", ". ", "! ", "? ", " ", ""]
+# 自适应: 短文档(≤adaptive_short_doc_chars, 默认500)整篇1块;
+#         长文档把 chunk_size 放大到 adaptive_chunk_size(默认5500)再递归切。</pre>
+
+<h3>4.2 overlap 机制图（边界不丢信息的关键）</h3>
+<svg width="820" height="250" viewBox="0 0 820 250" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,PingFang SC,sans-serif">
+  <defs><marker id="a2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#3fb950"/></marker></defs>
+  <rect x="40" y="20" width="740" height="36" rx="8" fill="#1f6feb22" stroke="#58a6ff"/>
+  <text x="60" y="43" fill="#e6edf3" font-size="13">原始长文本（一段连续字符流）</text>
+  <!-- chunk1 -->
+  <rect x="40" y="80" width="300" height="60" rx="8" fill="#161b22" stroke="#3fb950"/>
+  <text x="52" y="104" fill="#3fb950" font-size="12">Chunk c0</text>
+  <text x="52" y="124" fill="#8b949e" font-size="11">[ 正文 A ...... ]</text>
+  <!-- overlap -->
+  <rect x="300" y="80" width="60" height="60" rx="0" fill="#d2992222" stroke="#d29922"/>
+  <text x="304" y="116" fill="#d29922" font-size="10">overlap 尾部</text>
+  <!-- chunk2 -->
+  <rect x="340" y="80" width="300" height="60" rx="8" fill="#161b22" stroke="#58a6ff"/>
+  <text x="352" y="104" fill="#58a6ff" font-size="12">Chunk c1</text>
+  <text x="352" y="124" fill="#8b949e" font-size="11">[ 尾部A+正文B ...... ]</text>
+  <!-- 箭头 -->
+  <path d="M190,140 L190,170" stroke="#d29922" stroke-width="1.4" fill="none" marker-end="url(#a2)"/>
+  <text x="205" y="166" fill="#d29922" font-size="11">下一 chunk 的 buf 从上一 chunk 尾部 overlap 字符开始, 而非清空</text>
+  <text x="40" y="205" fill="#8b949e" font-size="12">主打包路径：buf 累积；装不下时切出，新 buf = 上 chunk 尾部 overlap。硬切路径 step = chunk_size − chunk_overlap。</text>
+  <text x="40" y="225" fill="#ff7b72" font-size="12">保护：overlap ≥ chunk_size 时自动退回 size//4，防止循环不收敛。</text>
+</svg>
+
+<h3>4.3 split() 全量逻辑</h3>
+<pre>def split(self, text: str, doc_id: str = "") -> List[Chunk]:
+    text = (text or "").strip()
+    if not text: return []
+    if self.adaptive:
+        if len(text) &lt;= self.adaptive_short_doc_chars:          # 短文档: 整篇1块
+            chunk = Chunk(text=text, metadata={"doc_id": doc_id})
+            chunk.metadata["chunk_id"] = f"{doc_id}_c0"
+            chunk.metadata["chunk_index"] = 0
+            return [chunk]
+        saved = self.chunk_size
+        self.chunk_size = self.adaptive_chunk_size              # 长文档: 放大尺寸
+        try:
+            return self._split_long(text, doc_id)
+        finally:
+            self.chunk_size = saved                            # 复原, 不污染实例
+    return self._split_long(text, doc_id)                       # 非自适应: 默认尺寸
+
+def _split_long(self, text, doc_id=""):
+    splits = self._recursive_split(text, self.separators)
+    splits = [s for s in splits if s.strip()]                   # 过滤纯分隔符幽灵段
+    chunks = []; buf = ""
+    for s in splits:
+        if len(buf) + len(s) &lt;= self.chunk_size:
+            buf = (buf + s).strip(); continue
+        if buf:
+            chunks.append(Chunk(text=buf, metadata={"doc_id": doc_id}))
+            buf = self._tail(buf, self.chunk_overlap)           # 关键: 取尾部 overlap
+        if len(s) &lt;= self.chunk_size - len(buf):
+            buf = (buf + s).strip(); continue
+        piece = (buf + s) if buf else s; buf = ""
+        step = max(1, self.chunk_size - self.chunk_overlap)     # 硬切 step
+        for i in range(0, len(piece), step):
+            slice_text = piece[i:i+self.chunk_size]
+            if not slice_text.strip(): continue
+            chunks.append(Chunk(text=slice_text, metadata={"doc_id": doc_id}))
+        if chunks:
+            buf = self._tail(chunks[-1].text, self.chunk_overlap)
+    if buf and buf.strip():
+        if chunks and chunks[-1].text.endswith(buf): pass      # 防重复 emit 仅含 overlap 的块
+        else: chunks.append(Chunk(text=buf.strip(), metadata={"doc_id": doc_id}))
+    for i, c in enumerate(chunks):                              # 注入 chunk_id / chunk_index
+        c.metadata["chunk_id"] = f"{doc_id}_c{i}"
+        c.metadata["chunk_index"] = i
+    return chunks</pre>
+<div class="key">📌 每个 chunk 的 <code>metadata</code> 都带 <code>doc_id</code> / <code>chunk_id</code>(<code>doc_X_c{i}</code>) / <code>chunk_index</code>。这是后面"按 doc_id 批量删除"和"按 doc_id 找兄弟 chunk 做父文档召回"的基础。</div>
+
+<h3>4.4 递归切分示例</h3>
+<pre>文本 = "段落一。\n\n段落二很长很长很长……\n\n段落三。"
+separators = ["\n\n", "\n", "。", ...]
+_split 先按 "\n\n" 切成 ["段落一。", "段落二……", "段落三。"]
+每段若仍 &gt; chunk_size 则按 "\n"→"。" 递归。
+输出: [Chunk(段落一。), Chunk(段落二……), Chunk(段落三。)]
+（短文档 ≤500 字时直接整篇成一个 Chunk，跳过递归）</pre>
+
+<!-- ============ 5. metadata ============ -->
+<h2 id="meta"><span class="step">④</span>元数据增强 — metadata.py（HyDE 限流落点）</h2>
+<p><span class="file">app/rag/metadata.py</span> · <code>MetadataEnhancer</code>。给每个 chunk 追加结构化字段；HyDE 在入库时是"前 N 个 chunk 走 LLM、其余回退首句"（见 §1.4）。</p>
+<pre>def enrich(self, text) -> dict:                  # 抽取式, 永远可用, 不调外部模型
+    return {
+        "char_count": len(text),
+        "language": self._language(text),         # zh / en / unknown (按中文字符数判定)
+        "keywords": self._keywords(text),         # TF 排名, 去停用词, 取前 max_keywords(6)
+        "summary": self._first_sentence(text),    # 首句摘要(≤120字)
+        "content_hash": self._stable_hash(text),  # md5 前12位
+    }
+
+def enrich_with_hyde(self, text, llm=None) -> dict:
+    meta = self.enrich(text)
+    if self.hyde_enabled and llm is not None:
+        try:
+            prompt = "阅读下面这段知识库内容, 只输出一句它能回答的用户问题:\n\n" + text[:800]
+            hyp = (llm(prompt) or "").strip()
+            if hyp: meta["hyde_question"] = hyp; return meta
+        except Exception: pass
+    meta["hyde_question"] = meta["summary"]        # 回退: 首句摘要作 HyDE 锚点
+    return meta
+
+@staticmethod
+def hyde_query(query, llm=None) -> str:           # 查询侧 HyDE(阶段二用)
+    if llm is None: return query
+    try:
+        prompt = "假设你要回答下面这个问题, 写一段简洁的参考答案文档:\n\n" + query
+        return (llm(prompt) or "").strip() or query
+    except Exception: return query</pre>
+<div class="callout-row"><span>关键词提取口径</span><span><code>_TOKEN_RE = [一-龥]+|[a-zA-Z][a-zA-Z0-9]*|[0-9]+</code>，与 bm25 的 <code>_tokenize</code> 一致；TF 排序 <code>(频次, 词长)</code> 降序，过滤长度&lt;2 和停用词表（中英文 60+ 词）。</span></div>
+
+<!-- ============ 6. embedding ============ -->
+<h2 id="embed"><span class="step">⑤</span>向量化 — embedding.py（真/假双实现）</h2>
+<p><span class="file">app/rag/embedding.py</span>。生产用 <code>EmbeddingService</code>（bge-small-zh-v1.5，512 维，归一化）；CI/沙箱用 <code>FakeEmbeddingService</code>（64 维字符哈希，不依赖 torch）。</p>
+<pre>class EmbeddingService:
+    def __init__(self, model_name=None, device=None):
+        self.model_name = model_name or settings.embedding_model   # BAAI/bge-small-zh-v1.5
+        self.device = device or settings.embedding_device          # cpu
+        self._model = None; self.dim = 512
+    def _ensure_model(self):
+        if self._model is None:
+            from sentence_transformers import SentenceTransformer
+            self._model = SentenceTransformer(self.model_name, device=self.device)
+            self.dim = self._model.get_sentence_embedding_dimension()
+    def embed(self, texts):
+        if not texts: return []
+        m = self._ensure_model()
+        vecs = m.encode(texts, normalize_embeddings=True,           # 归一化 → 配 cosine
+                        show_progress_bar=False, convert_to_numpy=True)
+        return vecs.tolist()
+    def embed_query(self, text): return self.embed([text])[0]
+
+class FakeEmbeddingService:                                   # 64 维哈希向量
+    dim = 64
+    def _vec(self, text):
+        v = [0.0]*self.dim
+        for ch in text:
+            idx = int(hashlib.md5(ch.encode()).hexdigest(),16) % self.dim
+            v[idx] += 1.0
+        norm = sum(x*x for x in v)**0.5 or 1.0
+        return [x/norm for x in v]
+    def embed(self, texts): return [self._vec(t) for t in texts]
+    def embed_query(self, text): return self._vec(text)
+
+@lru_cache
+def get_embedding_service():
+    if settings.fake_embedding or os.environ.get("UNIKB_FAKE_EMBEDDING","").lower() in ("1","true","yes"):
+        return FakeEmbeddingService()        # CI 不装重依赖也能跑通链路
+    return EmbeddingService()</pre>
+<div class="key">📌 <code>normalize_embeddings=True</code> 让向量模长=1，配合 Chroma 的 <code>hnsw:space=cosine</code>，检索时直接用内积当相似度，省一次开方。Fake 的语义质量远不如真模型，仅用于验证"链路通断"。</div>
+
+<!-- ============ 7. vector_store ============ -->
+<h2 id="vector"><span class="step">⑥</span>落库 — vector_store.py（sanitize_metadata 坑位表）</h2>
+<p><span class="file">app/rag/vector_store.py</span> · <code>ChromaStore</code>。Chroma 只接受标量 metadata，<strong>传 list/dict/None 会整批 upsert 失败</strong>，所以在写入层统一归一化。</p>
+<pre>_ALLOWED_META_TYPES = (str, int, float, bool)
+
+def sanitize_metadata(meta: Optional[dict]) -> dict:
+    if not meta: return {}
+    out = {}
+    for k, v in meta.items():
+        if v is None: continue                                  # None 丢弃(Chroma 不接受)
+        key = str(k)
+        if isinstance(v, _ALLOWED_META_TYPES): out[key] = v
+        elif isinstance(v, (list, tuple, set)):
+            out[key] = ", ".join(str(x) for x in v if x is not None)  # list→逗号串
+        else: out[key] = str(v)                                 # dict/对象 → str
+    return out
+
+class ChromaStore:
+    def __init__(self, persist_dir=None, collection_name="default"):
+        self.persist_dir = persist_dir or settings.chroma_persist_dir
+        Path(self.persist_dir).mkdir(parents=True, exist_ok=True)
+        self.collection_name = collection_name
+        self._client = None; self._col = None
+        self._write_lock = threading.Lock()                    # 写并发加锁
+    def _ensure(self):
+        if self._client is None:
+            import chromadb
+            from chromadb.config import Settings as Cfg
+            self._client = chromadb.PersistentClient(path=self.persist_dir,
+                                settings=Cfg(anonymized_telemetry=False))
+            self._col = self._client.get_or_create_collection(
+                name=self.collection_name, metadata={"hnsw:space": "cosine"})
+        return self._col
+    def add(self, ids, documents, embeddings, metadatas):
+        col = self._ensure()
+        safe_metas = [sanitize_metadata(m) for m in (metadatas or [])]
+        with self._write_lock:                                  # 串行化 upsert
+            col.upsert(ids=ids, documents=documents,
+                       embeddings=embeddings, metadatas=safe_metas)
+    def query(self, query_embedding, top_k=20, where=None): ... # 返回 {id,document,metadata,distance}
+    def get_ids_by_doc_id(self, doc_id):                         # 按 doc_id 取所有 chunk id
+        res = self._col.get(where={"doc_id": doc_id}, include=[])
+        return res.get("ids", []) or []</pre>
+<div class="warn">⚠️ 上游 <code>MetadataEnhancer.keywords</code> 天然产出 list，若不在写入层 <code>sanitize_metadata</code>，真实上传会在"最后一步 upsert"崩溃。这是最容易被忽略、却最致命的一个坑。</div>
+
+<!-- ============ 8. bm25 ============ -->
+<h2 id="bm25"><span class="step">⑦</span>落库 — bm25_store.py（惰性重建 + 持久化）</h2>
+<p><span class="file">app/rag/bm25_store.py</span> · <code>BM25Store</code>。内存索引，适合中小规模；生产可换 Elasticsearch/OpenSearch。</p>
+<pre>def _tokenize(text):
+    text = text.lower()
+    return re.findall(r"[一-龥]+|[a-z0-9]+", text)    # 中文按字、英文数字按词
+
+class BM25Store:
+    def __init__(self, persist_path=None):
+        self.persist_path = persist_path
+        self._bm25 = None
+        self.docs = []                                 # 每条 {id, text, metadata}
+        self._dirty = False                            # 惰性重建标志
+        self._rebuild_lock = threading.Lock()
+        self._min_docs_to_build = 1
+    def add(self, ids, documents, metadatas):
+        for i, d in enumerate(documents):
+            self.docs.append({"id": ids[i], "text": d, "metadata": metadatas[i]})
+        self._dirty = True                            # 不立即重建
+        self._maybe_persist()
+    def query(self, text, top_k=20):
+        if not self.docs: return []
+        self._ensure_index()                          # 首次 query 才重建(若 dirty)
+        ...
+    def _ensure_index(self):
+        if not self._dirty: return
+        with self._rebuild_lock:                      # 锁内双重检查
+            if not self._dirty: return
+            if len(self.docs) &lt; self._min_docs_to_build:
+                self._bm25 = None; self._dirty = False; return
+            self._do_build(); self._dirty = False
+    def _do_build(self):
+        from rank_bm25 import BM25Okapi
+        self._bm25 = BM25Okapi([_tokenize(d["text"]) for d in self.docs])
+    def _maybe_persist(self):
+        if not self.persist_path: return
+        with open(self.persist_path, "wb") as f:
+            pickle.dump({"docs": self.docs}, f)       # 只持久化 docs, 重启后重建</pre>
+<div class="key">📌 <strong>惰性重建</strong>：N 次上传只动 docs + 置 dirty，不每次重建索引（重建成本随文档数线性增长）。首次 query 时在锁内重建。删除同样标 dirty，避免删除时立即重建拖慢响应。持久化只存原始 docs，重启后第一次 query 触发重建。</div>
+
+<!-- ============ 9. fanout ============ -->
+<h2 id="fanout">8. 扇出：HybridRetriever.add_documents_async</h2>
+<p>upload 不直接调 Chroma/BM25，而是调 <code>get_retriever(kb_id).add_documents_async</code>。retriever 是<strong>进程内单例缓存</strong>（按 kb_id），同一 kb 复用同一 ChromaStore/BM25Store。</p>
+<pre>async def add_documents_async(self, ids, documents, metadatas):
+    return await asyncio.to_thread(self.add_documents, ids, documents, metadatas)
+
+def add_documents(self, ids, documents, metadatas):
+    with self._write_lock:                                      # 双写串行化
+        embeddings = self.embedding.embed(documents)            # 向量化
+        self.vector_store.add(ids, documents, embeddings, metadatas)   # 写 Chroma
+        self.bm25_store.add(ids, documents, metadatas)          # 写 BM25</pre>
+<div class="callout-row"><span>为什么用单例 + 写锁</span><span>单例避免每次上传重建索引（冷启动几秒）；写锁防止两个并发上传把 Chroma/BM25 索引写乱。metadatas 里额外塞了 <code>filename</code> 和 <code>user</code>，供检索回带上下文 + ACL 过滤。</span></div>
+
+<!-- ============ 10. trace ============ -->
+<h2 id="trace">9. 完整追迹：一篇真实文档如何走完</h2>
+<p class="small">假设：kb_id=<code>default</code>，上传一份 320 字的 Markdown《多租户隔离说明.md》，deepseek key 已配置，fake_embedding=0。</p>
+<table>
+<tr><th>步骤</th><th>输入</th><th>处理</th><th>输出</th></tr>
+<tr><td>0 鉴权/ACL</td><td>Bearer token + kb_id=default</td><td><code>get_current_user</code> → 200；<code>ensure_kb_for_write("default")</code> → default 是公共 kb</td><td>403? 否：default 在 public_kb_ids，但写入被禁 → <strong>实际写入 default 会 403</strong>，应改用私有 kb 或改配置</td></tr>
+<tr><td>1 落盘</td><td>上传流</td><td><code>_save_upload_bounded</code> 1MB 流式</td><td><code>data/uploads/doc_a1b2c3d4e5f6.md</code></td></tr>
+<tr><td>2 解析</td><td>.md 路径</td><td><code>read_text(utf-8, ignore)</code></td><td>raw 文本（含 Markdown 标记）</td></tr>
+<tr><td>3 清洗</td><td>raw</td><td>44 条正则顺序跑</td><td>纯文本（标题#、加粗** 去除，链接变文本）</td></tr>
+<tr><td>4 切分</td><td>纯文本 320 字</td><td>adaptive + len≤500 → 整篇1块</td><td>1 个 Chunk, chunk_id=<code>doc_a1b2c3d4e5f6_c0</code></td></tr>
+<tr><td>5 增强</td><td>1 个 chunk</td><td>前 20 块走 LLM → 生成 hyde_question</td><td>metadata 含 keywords/summary/language/content_hash/hyde_question</td></tr>
+<tr><td>6 落库</td><td>ids/docs/metas</td><td><code>add_documents_async</code> → embed + Chroma upsert + BM25 append</td><td>向量进 <code>data/chroma/kb_default</code>，BM25 进 <code>data/bm25_default.pkl</code>（dirty）</td></tr>
+<tr><td>返回</td><td>—</td><td><code>DocumentUploadResponse</code></td><td><code>{chunks:1, status:"indexed"}</code></td></tr>
+</table>
+<div class="note">⚠️ 追迹中第 0 步的"403"提醒：<strong>默认 <code>default</code> 是公共只读 kb，不能写入</strong>。本地 demo 想直接传 default，需要把 <code>public_kb_ids</code> 改成不含 default，或在请求里用一个私有 kb_id（不存在会自动创建并归属你）。这是新手最常卡的点。</div>
+
+<!-- ============ 10. config ============ -->
+<h2 id="config">10. 调优开关速查表（config.py 全量，阶段1 相关）</h2>
+<table>
+<tr><th>配置项</th><th>默认</th><th>作用</th></tr>
+<tr><td><code>cleaner_enabled</code></td><td>True</td><td>文档清洗总开关（42/44 条正则）</td></tr>
+<tr><td><code>adaptive_chunking_enabled</code></td><td>True</td><td>自适应切分开关</td></tr>
+<tr><td><code>adaptive_chunk_size</code></td><td>5500</td><td>长文档的 chunk 尺寸上限（ge=500, le=8000）</td></tr>
+<tr><td><code>adaptive_short_doc_chars</code></td><td>500</td><td>≤此字符数整篇成 1 块</td></tr>
+<tr><td><code>chunk_size</code> / <code>chunk_overlap</code></td><td>500 / 80</td><td>非自适应模式尺寸 / 重叠（le=2000 / le=400）</td></tr>
+<tr><td><code>hyde_enabled</code></td><td>True</td><td>元数据增强 / HyDE 假设问题</td></tr>
+<tr><td><code>hyde_index_max_chunks</code></td><td>20</td><td>入库侧仅前 N 个 chunk 走 LLM（0=纯离线）</td></tr>
+<tr><td><code>hyde_index_concurrency</code></td><td>4</td><td>这 N 个 LLM 调用并发度（ge=1, le=32）</td></tr>
+<tr><td><code>embedding_model</code></td><td>BAAI/bge-small-zh-v1.5</td><td>向量模型（512 维）</td></tr>
+<tr><td><code>embedding_device</code></td><td>cpu</td><td>推理设备</td></tr>
+<tr><td><code>fake_embedding</code> / <code>UNIKB_FAKE_EMBEDDING</code></td><td>False / -</td><td>用 FakeEmbeddingService（CI 不装 torch）</td></tr>
+<tr><td><code>chroma_persist_dir</code></td><td>./data/chroma</td><td>向量持久化目录</td></tr>
+<tr><td><code>vector_store_backend</code></td><td>chroma</td><td>chroma | numpy（Windows+Anaconda 崩时切 numpy 兜底）</td></tr>
+<tr><td><code>upload_max_bytes</code></td><td>25MB</td><td>单文件上限，超出 413</td></tr>
+<tr><td><code>public_kb_ids</code></td><td>"default"</td><td>公共只读 kb 白名单（写入被禁）</td></tr>
+</table>
+
+<!-- ============ 11. pitfall ============ -->
+<h2 id="pit">11. 易踩坑对照表（扩展版）</h2>
+<table>
+<tr><th>环节</th><th>坑</th><th>项目里的对策</th></tr>
+<tr><td>上传</td><td>大文件一次 read() 爆内存 / 恶意传爆磁盘</td><td><code>_save_upload_bounded</code> 1MB 流式 + 边写边计 + 超限 413 + 清半成品</td></tr>
+<tr><td>鉴权</td><td>kb_id 拼进路径/collection 名 → 路径穿越</td><td><code>kb_registry</code> 严格白名单 <code>^[A-Za-z0-9_-]{1,64}$</code></td></tr>
+<tr><td>ACL</td><td>越权读写他人 kb（IDOR）</td><td><code>ensure_kb_for_write/read</code>；私有 kb 不存在返回 404 不区分"不存在/无权"</td></tr>
+<tr><td>解析</td><td>PDF 扫描件无文本层 / OCR 未装</td><td>返回空串 + 入库时"清洗后为空"直接 400</td></tr>
+<tr><td>清洗</td><td>占位符被二次清洗抹掉（破坏幂等）</td><td><code>_RE_HTML_TAG</code> 负向先行断言保留 <code>&lt;URL&gt;/&lt;EMAIL&gt;</code></td></tr>
+<tr><td>切分</td><td>overlap≥size 循环不收敛</td><td>自动退回 <code>size//4</code></td></tr>
+<tr><td>切分</td><td>递归产生纯分隔符幽灵段</td><td><code>[s for s in splits if s.strip()]</code></td></tr>
+<tr><td>向量写入</td><td>metadata 含 list/None 让 upsert 崩</td><td><code>sanitize_metadata</code> 写入层统一归一</td></tr>
+<tr><td>BM25</td><td>每次上传都重建索引 CPU 爆炸</td><td>dirty 惰性重建 + 锁内双重检查 + 文档数阈值</td></tr>
+<tr><td>HyDE</td><td>大文档全量 LLM → 分钟级 + 烧 token</td><td>仅前 20 块 + Semaphore(4) + 无 LLM 整段抽取式回退</td></tr>
+<tr><td>并发</td><td>Chroma 单 collection 写并发不安全</td><td><code>threading.Lock</code> 写锁</td></tr>
+<tr><td>线程</td><td>CPU 密集阻塞事件循环</td><td>全部 <code>asyncio.to_thread</code> 卸线程池</td></tr>
+</table>
+
+<!-- ============ 12. verify ============ -->
+<h2 id="verify">12. 如何验证这条链路</h2>
+<pre># 单元测试（不依赖 chromadb/torch）
+cd backend &amp;&amp; python -m pytest -v --ignore=tests/test_integration_retrieval.py
+
+# 集成测试（fake embedding 跑通 解析→清洗→切分→向量/BM25→召回）
+cd backend &amp;&amp; UNIKB_FAKE_EMBEDDING=1 python -m pytest -v tests/test_integration_retrieval.py
+
+# 本地起服务后手动验证
+# 1) 起后端: start_unikb.bat 或 docker compose up -d
+# 2) 注册/登录拿 token
+# 3) 传一份文档(注意别传 default 公共 kb):
+curl -X POST "http://localhost:8000/api/v1/documents/upload?kb_id=my_kb" \
+     -H "Authorization: Bearer &lt;TOKEN&gt;" -F "file=@./sample.md"
+# 4) 查 chunk 数确认真的进去了:
+curl "http://localhost:8000/api/v1/documents/list?kb_id=my_kb" -H "Authorization: Bearer &lt;TOKEN&gt;"</pre>
+<p class="small">关键测试：<code>tests/test_cleaner.py</code>（清洗正则幂等/去噪）、<code>tests/test_integration_retrieval.py</code>（全链路 fake 路径）。</p>
+
+<div class="key">✅ 学完阶段1，你应该能回答：① 一次上传从 HTTP 到双索引经历了哪 7 步？② 为什么清洗要做幂等？③ overlap 怎么保证边界不丢？④ metadata 为什么必须 sanitize？⑤ 为什么 BM25 要惰性重建？—— 答得上这 5 个，阶段1 过关。</div>
+
+</body>
+</html>

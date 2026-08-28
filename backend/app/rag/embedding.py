@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 from functools import lru_cache
 from typing import List
 
@@ -18,14 +19,21 @@ class EmbeddingService:
         self.model_name = model_name or settings.embedding_model
         self.device = device or settings.embedding_device
         self._model = None
+        # 冷启动时并发请求会同时进入 _ensure_model(): 每个线程都各自
+        # SentenceTransformer(...) 一遍, 轻则重复占几百 MB 显存/内存, 重则撞上
+        # torch/tf 初始化本身不是线程安全的. 用 double-checked locking 保证
+        # 模型只加载一次, 加载完成后 hot path 是一次无竞争的属性读.
+        self._lock = threading.Lock()
         self.dim = 512  # default for bge-small
 
     def _ensure_model(self):
         if self._model is None:
-            from sentence_transformers import SentenceTransformer
-            logger.info(f"Loading embedding model: {self.model_name} on {self.device}")
-            self._model = SentenceTransformer(self.model_name, device=self.device)
-            self.dim = self._model.get_sentence_embedding_dimension()
+            with self._lock:
+                if self._model is None:
+                    from sentence_transformers import SentenceTransformer
+                    logger.info(f"Loading embedding model: {self.model_name} on {self.device}")
+                    self._model = SentenceTransformer(self.model_name, device=self.device)
+                    self.dim = self._model.get_sentence_embedding_dimension()
         return self._model
 
     def embed(self, texts: List[str]) -> List[List[float]]:

@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 阶段0 · 跑起来详解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#0a0e14; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --purple:#bc8cff; --red:#ff7b72; --cyan:#39c5cf; }
+  *{box-sizing:border-box}
+  body{margin:0 auto;background:var(--bg);color:var(--text);line-height:1.7;
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    padding:30px 34px 70px;max-width:1120px}
+  h1{font-size:24px;margin:0 0 4px;padding-bottom:12px;border-bottom:2px solid var(--border)}
+  h2{font-size:19px;margin:36px 0 12px;color:var(--blue);border-left:4px solid var(--blue);padding-left:10px}
+  h3{font-size:15px;color:var(--purple);margin:20px 0 6px}
+  p{margin:9px 0}
+  .lead{color:var(--muted);font-size:14px}
+  .file{display:inline-block;background:var(--panel);border:1px solid var(--border);border-radius:6px;
+    padding:2px 9px;font-family:monospace;font-size:12.5px;color:var(--green)}
+  pre{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:14px 16px;
+    overflow:auto;font-family:"SF Mono",Consolas,monospace;font-size:12.3px;line-height:1.55;color:#c9d1d9}
+  code{background:#21262d;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12.5px;color:#79c0ff}
+  .note{background:rgba(210,153,34,.12);border:1px solid rgba(210,153,34,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .key{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .warn{background:rgba(255,123,114,.12);border:1px solid rgba(255,123,114,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  table{border-collapse:collapse;width:100%;font-size:12.8px;margin:12px 0}
+  th,td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel);color:var(--muted)}
+  ul{margin:8px 0;padding-left:20px} li{margin:5px 0}
+  .tag{display:inline-block;font-size:11px;padding:1px 8px;border-radius:10px;margin-right:6px}
+  .t-blue{background:rgba(88,166,255,.15);color:#79c0ff}
+  .t-green{background:rgba(63,185,80,.15);color:#3fb950}
+  .t-amber{background:rgba(210,153,34,.15);color:#d29922}
+  svg{display:block;margin:14px auto;background:var(--panel);border:1px solid var(--border);border-radius:10px}
+  .step{display:inline-block;min-width:22px;height:22px;line-height:22px;text-align:center;background:var(--blue);color:#04111f;font-weight:700;border-radius:50%;font-size:12px;margin-right:6px}
+</style>
+</head>
+<body>
+<h1>UniKB · 阶段0 · 跑起来详解</h1>
+<p class="lead">目标：本地把 UniKB 跑起来，能上传文档、能提问。覆盖环境要求、两种启动方式、配置要点、验证步骤、常见坑。</p>
+
+<h2>0. 启动后长什么样</h2>
+<svg width="820" height="250" viewBox="0 0 820 250" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,PingFang SC,sans-serif">
+  <defs><marker id="a0" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#58a6ff"/></marker></defs>
+  <rect x="300" y="14" width="220" height="40" rx="8" fill="#161b22" stroke="#3fb950"/>
+  <text x="410" y="38" fill="#e6edf3" font-size="13" text-anchor="middle">浏览器 http://localhost:3000</text>
+  <rect x="40" y="90" width="340" height="120" rx="10" fill="#161b22" stroke="#58a6ff"/>
+  <text x="60" y="116" fill="#58a6ff" font-size="13">Backend (FastAPI/uvicorn)</text>
+  <text x="60" y="140" fill="#8b949e" font-size="12">:8000  /health 健康检查</text>
+  <text x="60" y="160" fill="#8b949e" font-size="12">/api/v1/docs 接口文档</text>
+  <text x="60" y="180" fill="#8b949e" font-size="12">Chroma/BM25 + LLM Router</text>
+  <text x="60" y="198" fill="#8b949e" font-size="12">SQLite users / kb_registry</text>
+  <rect x="440" y="90" width="340" height="120" rx="10" fill="#161b22" stroke="#bc8cff"/>
+  <text x="460" y="116" fill="#bc8cff" font-size="13">Frontend (Next.js 14)</text>
+  <text x="460" y="140" fill="#8b949e" font-size="12">:3000  Chat / Upload / Sources</text>
+  <text x="460" y="160" fill="#8b949e" font-size="12">NEXT_PUBLIC_API_BASE=:8000</text>
+  <text x="460" y="180" fill="#8b949e" font-size="12">AuthBar 共享登录态(cookie)</text>
+  <text x="460" y="198" fill="#8b949e" font-size="12">凭据: credentials include</text>
+  <path d="M380,150 L440,150" stroke="#58a6ff" stroke-width="1.6" fill="none" marker-end="url(#a0)"/>
+  <path d="M410,54 L410,90" stroke="#3fb950" stroke-width="1.6" fill="none" marker-end="url(#a0)"/>
+  <text x="392" y="142" fill="#8b949e" font-size="11">HTTPS / SSE</text>
+</svg>
+
+<h2>1. 环境要求</h2>
+<table>
+<tr><th>依赖</th><th>版本/说明</th><th>必选</th></tr>
+<tr><td>Python</td><td>3.10+（本机用 WorkBuddy 托管运行时 <code>python\envs\default</code>）</td><td>✅</td></tr>
+<tr><td>Node.js</td><td>18+（前端 dev server，本机托管 <code>node\versions\22.22.2</code>）</td><td>✅</td></tr>
+<tr><td>Redis</td><td>限流当前为进程内实现；Docker 模式自带 redis 容器</td><td>可选</td></tr>
+<tr><td>Tesseract</td><td>图片 OCR 才需要；没装不影响 PDF/MD/DOCX/TXT</td><td>可选</td></tr>
+<tr><td>Docker</td><td>想一键容器化部署时安装</td><td>可选</td></tr>
+<tr><td>LLM API Key</td><td>DeepSeek / Qwen / OpenAI 任一；本地 demo 可设 <code>UNIKB_FAKE_LLM=1</code> 不调外部</td><td>按需</td></tr>
+</table>
+
+<h2>2. 方式 A：Windows 双击启动（start_unikb.bat）</h2>
+<p><span class="file">start_unikb.bat</span>。双击即起后端+前端两个窗口，浏览器自动打开。重点逻辑：</p>
+<pre>set "ROOT=E:\UniKB-main"
+set "PYVENV=C:\Users\25652\.workbuddy\binaries\python\envs\default\Scripts\python.exe"
+set "NODEDIR=C:\Users\25652\.workbuddy\binaries\node\versions\22.22.2"
+set "PATH=%NODEDIR%;%PATH%"          # 把托管 Node 前置, 保证 npm 可用
+
+:: 1) 运行时预检: PYVENV 不存在 / npm 找不到 -> 报错退出
+:: 2) 端口预检: 8000 或 3000 已占用 -> 提示先关旧进程 (避免静默 EADDRINUSE)
+curl -sf http://127.0.0.1:8000/health >nul 2&gt;&1
+if not errorlevel 1 ( echo [ERROR] port 8000 occupied ... )
+
+:: 3) 起后端 (uvicorn)
+start "UniKB-Backend" cmd /k "cd /d %ROOT%\backend && %PYVENV% -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+
+:: 4) 轮询 /health 等后端就绪(最多 40s)
+:: 5) 起前端 (清掉 WorkBuddy 注入的 session 环境变量 shim, 设 API base)
+start "UniKB-Frontend" cmd /k "cd /d %ROOT%\frontend && set CODEBUDDY_SESSION_ID= && ... && npm run dev -- -p 3000"
+:: 6) 轮询 :3000 就绪后自动打开浏览器</pre>
+<div class="key">📌 这个 bat 已经帮你配好托管 Python/Node 路径、做了端口预检（重复启动会明确报错而不是崩溃）。路径若变动，改文件顶部 <code>ROOT/PYVENV/NODEDIR</code> 三行即可。</div>
+
+<h2>3. 方式 B：Docker Compose 一键部署</h2>
+<p><span class="file">docker-compose.yml</span>。默认 profile = backend + frontend + redis。</p>
+<pre># 默认(backend+frontend+redis)
+docker compose up -d
+# 带 Postgres(替换 SQLite):
+docker compose --profile pg up -d
+# 带 LangFuse 可观测(自托管):
+docker compose --profile observability up -d</pre>
+<table>
+<tr><th>服务</th><th>端口</th><th>说明</th></tr>
+<tr><td>backend</td><td>8000</td><td><code>env_file: ./backend/.env</code>；挂载 <code>./data</code> 与 <code>mcp_servers.json</code>；含 healthcheck</td></tr>
+<tr><td>frontend</td><td>3000</td><td><code>NEXT_PUBLIC_API_BASE=http://backend:8000</code></td></tr>
+<tr><td>redis</td><td>6379</td><td>appendonly 持久化；backend depends_on 它 healthy</td></tr>
+<tr><td>postgres（pg profile）</td><td>5432</td><td>如需把 DATABASE_URL 切到 Postgres</td></tr>
+<tr><td>langfuse（observability）</td><td>3001</td><td>自托管可观测；依赖 langfuse-db</td></tr>
+</table>
+
+<h2>4. 配置：先 cp .env.example .env</h2>
+<p>后端所有开关集中在 <span class="file">backend/.env</span>（参考 <code>.env.example</code>）。本地 demo / 真实接入差异最大的几项：</p>
+<table>
+<tr><th>配置</th><th>示例值</th><th>说明</th></tr>
+<tr><td><code>UNIKB_FAKE_LLM</code></td><td>1</td><td>本地演示不调外部 LLM，稳定跑通问答链路（LocalDemoLLM 按 system prompt 关键词判定）</td></tr>
+<tr><td><code>UNIKB_FAKE_EMBEDDING</code></td><td>1</td><td>用 64 维哈希向量代替 bge，CI/沙箱无需 torch</td></tr>
+<tr><td><code>LLM_PROVIDER</code> + 对应 <code>_API_KEY</code></td><td>openai / deepseek / qwen</td><td>真实问答至少填一个 provider key</td></tr>
+<tr><td><code>VECTOR_STORE_BACKEND</code></td><td>numpy</td><td><strong>Windows+Anaconda 上 chromadb 可能 ACCESS_VIOLATION</strong>，临时切 numpy 兜底</td></tr>
+<tr><td><code>PUBLIC_KB_IDS</code></td><td>default</td><td>公共只读 kb 白名单；想直接传 default 需从白名单移除</td></tr>
+<tr><td><code>JWT_SECRET</code></td><td>高熵随机串</td><td>生产必须改；默认值会被 prod fail-fast 拒绝启动</td></tr>
+<tr><td><code>CORS_ALLOWED_ORIGINS</code></td><td>http://localhost:3000</td><td>严禁 <code>*</code>+credentials</td></tr>
+<tr><td><code>UPLOAD_MAX_BYTES</code></td><td>26214400</td><td>25MB，超出 413</td></tr>
+</table>
+<div class="warn">⚠️ <strong>Windows 用户最常见坑</strong>：chroma 在部分 Windows+Anaconda Python 下会 ACCESS_VIOLATION。默认 <code>.env.example</code> 已把 <code>VECTOR_STORE_BACKEND=numpy</code>，即用纯 Python NumPy 向量库兜底，无需改代码。真要 chroma 且遇到崩溃，确认用 Managed Python（非 Anaconda）。</div>
+
+<h2>5. 验证：能跑通的最小闭环</h2>
+<pre># (1) 后端健康
+curl http://127.0.0.1:8000/api/v1/health
+# (2) dev 模式直接拿 token(demo 用)
+curl -X POST http://127.0.0.1:8000/api/v1/auth/dev-token -c cookies.txt
+# (3) 上传到私有 kb(别传 default 公共只读库)
+curl -X POST "http://127.0.0.1:8000/api/v1/documents/upload?kb_id=my_kb" \
+     -b cookies.txt -F "file=@./data/samples/产品手册.md"
+# (4) 提问(rag 模式)
+curl -X POST "http://127.0.0.1:8000/api/v1/chat" -b cookies.txt \
+     -H "Content-Type: application/json" \
+     -d "{\"kb_id\":\"my_kb\",\"question\":\"保修期多久？\",\"mode\":\"rag\"}"</pre>
+<div class="key">📌 dev-token 仅 <code>APP_ENV=dev</code> 可用；生产被 fail-fast 启动校验 + 运行时二次校验双重拒绝。前端则走注册/登录，token 存 HttpOnly cookie，前端用 <code>credentials:'include'</code> 自动带。</div>
+
+<h2>6. 常见问题</h2>
+<table>
+<tr><th>现象</th><th>原因/对策</th></tr>
+<tr><td>双击 bat 报 "managed Python not found"</td><td>托管运行时路径变了；改 bat 顶部 <code>PYVENV</code></td></tr>
+<tr><td>bat 报 "port 8000 is occupied"</td><td>上次后端窗口没关；关掉旧窗口或释放端口</td></tr>
+<tr><td>chroma 启动崩溃 ACCESS_VIOLATION</td><td>Windows+Anaconda 已知问题；<code>VECTOR_STORE_BACKEND=numpy</code></td></tr>
+<tr><td>上传返回 403</td><td>传到了 <code>default</code> 公共只读 kb；换私有 kb_id 或从白名单移除 default</td></tr>
+<tr><td>Docker 起不来</td><td>检查 <code>./backend/.env</code> 存在；<code>docker compose config</code> 校验</td></tr>
+<tr><td>真 LLM 不生效，答案像模板</td><td>确认 <code>UNIKB_FAKE_LLM</code> 已删/设 0，且对应 <code>_API_KEY</code> 已填</td></tr>
+</table>
+
+<h2>7. 本阶段该掌握的 5 件事</h2>
+<div class="key">✅ ① 后端 :8000 起在 <code>app.main:app</code>、前端 :3000；② 配置集中在 <code>backend/.env</code>；③ Windows 用 numpy 向量后端兜底；④ 公共 kb 不可写；⑤ 本地 demo 用 fake 开关免 API key。过关即可进入阶段1 看入库链路。</div>
+</body>
+</html>

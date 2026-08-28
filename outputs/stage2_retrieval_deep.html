@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UniKB 阶段2 · 检索与重排详解</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --panel2:#0a0e14; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --purple:#bc8cff; --red:#ff7b72; --cyan:#39c5cf; }
+  *{box-sizing:border-box}
+  body{margin:0 auto;background:var(--bg);color:var(--text);line-height:1.7;
+    font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    padding:30px 34px 70px;max-width:1120px}
+  h1{font-size:24px;margin:0 0 4px;padding-bottom:12px;border-bottom:2px solid var(--border)}
+  h2{font-size:19px;margin:36px 0 12px;color:var(--blue);border-left:4px solid var(--blue);padding-left:10px}
+  h3{font-size:15px;color:var(--purple);margin:20px 0 6px}
+  p{margin:9px 0}
+  .lead{color:var(--muted);font-size:14px}
+  .file{display:inline-block;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:2px 9px;font-family:monospace;font-size:12.5px;color:var(--green)}
+  pre{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow:auto;font-family:"SF Mono",Consolas,monospace;font-size:12.3px;line-height:1.55;color:#c9d1d9}
+  code{background:#21262d;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12.5px;color:#79c0ff}
+  .note{background:rgba(210,153,34,.12);border:1px solid rgba(210,153,34,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .key{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  .warn{background:rgba(255,123,114,.12);border:1px solid rgba(255,123,114,.4);border-radius:8px;padding:11px 15px;font-size:13px;margin:12px 0}
+  table{border-collapse:collapse;width:100%;font-size:12.8px;margin:12px 0}
+  th,td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel);color:var(--muted)}
+  ul{margin:8px 0;padding-left:20px} li{margin:5px 0}
+  svg{display:block;margin:14px auto;background:var(--panel);border:1px solid var(--border);border-radius:10px}
+  .step{display:inline-block;min-width:22px;height:22px;line-height:22px;text-align:center;background:var(--blue);color:#04111f;font-weight:700;border-radius:50%;font-size:12px;margin-right:6px}
+</style>
+</head>
+<body>
+<h1>UniKB · 阶段2 · 检索与重排详解</h1>
+<p class="lead">从「用户问题」到「喂给 LLM 的重排后候选」。核心文件：<code>retriever.py</code>（召回）、<code>reranker.py</code>（重排）、<code>query_rewrite.py</code>（改写）、<code>pipeline.py</code>（统一编排）。</p>
+
+<h2>0. 全链路图</h2>
+<svg width="820" height="330" viewBox="0 0 820 330" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,PingFang SC,sans-serif">
+  <defs><marker id="a2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#58a6ff"/></marker></defs>
+  <rect x="330" y="12" width="160" height="34" rx="8" fill="#161b22" stroke="#58a6ff"/>
+  <text x="410" y="34" fill="#e6edf3" font-size="13" text-anchor="middle">用户问题</text>
+  <rect x="300" y="70" width="220" height="38" rx="8" fill="#161b22" stroke="#bc8cff"/>
+  <text x="410" y="93" fill="#bc8cff" font-size="13" text-anchor="middle">① QueryRewriter.rewrite</text>
+  <rect x="270" y="132" width="280" height="40" rx="8" fill="#161b22" stroke="#58a6ff"/>
+  <text x="410" y="155" fill="#58a6ff" font-size="12.5" text-anchor="middle">② 每 query: 向量召回 + BM25 召回</text>
+  <text x="410" y="170" fill="#8b949e" font-size="11" text-anchor="middle">→ rrf_fuse → expand_parent_recall(连坐)</text>
+  <rect x="290" y="198" width="240" height="38" rx="8" fill="#161b22" stroke="#58a6ff"/>
+  <text x="410" y="221" fill="#58a6ff" font-size="12.5" text-anchor="middle">③ 多 query 候选再 rrf_fuse</text>
+  <rect x="300" y="262" width="220" height="40" rx="8" fill="#161b22" stroke="#3fb950"/>
+  <text x="410" y="285" fill="#3fb950" font-size="12.5" text-anchor="middle">④ RerankOptimizer: 截断60→精排25</text>
+  <path d="M410,46 L410,70" stroke="#58a6ff" stroke-width="1.5" fill="none" marker-end="url(#a2)"/>
+  <path d="M410,108 L410,132" stroke="#58a6ff" stroke-width="1.5" fill="none" marker-end="url(#a2)"/>
+  <path d="M410,172 L410,198" stroke="#58a6ff" stroke-width="1.5" fill="none" marker-end="url(#a2)"/>
+  <path d="M410,238 L410,262" stroke="#3fb950" stroke-width="1.5" fill="none" marker-end="url(#a2)"/>
+  <text x="560" y="160" fill="#8b949e" font-size="11">向量: 语义近义</text>
+  <text x="560" y="176" fill="#8b949e" font-size="11">BM25: 关键词专名</text>
+  <text x="560" y="286" fill="#8b949e" font-size="11">Cross-Encoder 逐对打分</text>
+</svg>
+
+<h2>1. 编排入口：pipeline.retrieve_and_rerank</h2>
+<p><span class="file">app/rag/pipeline.py</span>。这是阶段2真正的收口函数——API、Agent、评估脚本都共用它。之前 <code>chat.py</code> 直连 retriever+reranker 是死代码，导致查询改写/候选池截断/父文档召回只有评估脚本才吃得到，线上线下不一致。现在统一收口。</p>
+<pre>async def retrieve_and_rerank(question, kb_id="default", retriever=None, trace=None):
+    tracer = get_tracer()
+    retriever = retriever or HybridRetriever(kb_id=kb_id)
+    with tracer.span(trace, "query.rewrite"):
+        rewriter = QueryRewriter(enabled=settings.query_rewrite_enabled)
+        try:
+            llm_for_rewrite = get_llm_text_callable()   # 必须传文本适配器!
+        except Exception:
+            llm_for_rewrite = None
+        queries = rewriter.rewrite(question, llm=llm_for_rewrite)
+        if not queries:                                 # 空问题兜底成原问题
+            queries = [question] if (question or "").strip() else []
+    with tracer.span(trace, "retriever.hybrid"):
+        per_query = []
+        per_q_topk = max(settings.top_k_vector,
+                          settings.rerank_candidate_pool // max(1, len(queries)))
+        for q in queries:
+            cands = await retriever.retrieve_async(q, top_k=per_q_topk)
+            per_query.append(cands)
+        candidates = rrf_fuse(per_query, k=60) if len(per_query) &gt; 1 else per_query[0]
+    with tracer.span(trace, "reranker.cross_encoder"):
+        optimizer = RerankOptimizer()
+        reranked = await optimizer.optimize_async(
+            question, candidates,
+            pool=settings.rerank_candidate_pool, top_n=settings.rerank_top_n,
+            reranker=get_reranker())
+    return reranked</pre>
+<div class="warn">⚠️ <strong>坑点（代码注释专门强调）</strong>：rewriter 内部按 <code>llm(prompt).strip()</code> 调用，<strong>必须传 <code>get_llm_text_callable()</code> 文本适配器</strong>。直接传 <code>BaseChatModel</code> 会拿到 AIMessage 抛 AttributeError，被 except 吞掉后永远退化成确定性切分回退——这是之前查询改写"不生效"的根因。</div>
+
+<h2>2. ① 查询改写 QueryRewriter</h2>
+<p><span class="file">app/rag/query_rewrite.py</span>。用户问题常口语化/有歧义，直接检索召回差。改写目标：扩展同义词、拆解子问题、消歧。</p>
+<pre>def rewrite(self, query, llm=None):
+    query = (query or "").strip()
+    if not query: return []
+    if not self.enabled: return [query]
+    cleaned = _WS.sub(" ", _BRACKET.sub(" ", query)).strip()   # 去括号类噪声
+    if llm is not None:
+        try:
+            variants = self._llm_rewrite(cleaned, llm)          # LLM 生成 ≤3 条
+            if variants:
+                out = [cleaned] + variants                     # 原句永远保留在前
+                # 去重保序
+                seen=set(); uniq=[]
+                for v in out:
+                    if v and v not in seen: seen.add(v); uniq.append(v)
+                return uniq[:1+self.max_variants]
+        except Exception: pass
+    return self._fallback_split(cleaned)                       # 无 LLM → 子句切分
+
+def _fallback_split(self, query):
+    parts = [p.strip() for p in _SPLIT_PUNCT.split(query) if p.strip()]
+    if len(parts) &lt;= 1: return [query]
+    out=[query]
+    for p in parts:
+        if len(p) &gt;= 4 and p not in out: out.append(p)        # 太短子句无意义
+    return out[:1+self.max_variants]</pre>
+<div class="key">📌 两条路径都返回「原句 + 变体」列表。有 LLM 时生成最多 3 条改写；无 LLM（缺 key/测试/离线）走 <strong>确定性回退</strong>——按中英文标点（<code>；;。！?！\n</code>）切子句，原句+各子句分别检索。同样提升召回，且零外部依赖。</div>
+
+<h2>3. ② 混合召回 HybridRetriever.retrieve</h2>
+<p><span class="file">app/rag/retriever.py</span>。每个 query 各自走两路召回 + RRF 融合 + 父文档连坐。</p>
+<pre>def retrieve(self, query, top_k=None):
+    top_k = top_k or settings.top_k_final
+    qv = self.embedding.embed_query(query)                    # 查询向量化
+    vec_hits  = self.vector_store.query(qv, top_k=settings.top_k_vector)   # 语义召回 top20
+    bm25_hits = self.bm25_store.query(query, top_k=settings.top_k_bm25)    # 关键词召回 top20
+    fused = rrf_fuse([vec_hits, bm25_hits], k=60)             # 融合
+    fused_top = fused[: top_k * 2]                            # 候选池先取 2x
+    if getattr(settings, "parent_recall_enabled", False):
+        fused_top = self.expand_parent_recall(fused_top, max_docs=4,
+                                               max_extra_per_doc=settings.parent_recall_extra)
+    return fused_top</pre>
+<h3>3.1 RRF 融合 rrf_fuse</h3>
+<pre>def rrf_fuse(rank_lists, k=60):
+    # score(d) = Σ 1/(k + rank_i(d)), k=60 标准做法
+    scores={}; meta={}
+    for rl in rank_lists:
+        for rank, item in enumerate(rl, start=1):
+            d_id = item["id"]
+            scores[d_id] = scores.get(d_id,0.0) + 1.0/(k+rank)
+            ...
+    ranked = sorted(scores.items(), key=lambda x:x[1], reverse=True)
+    # 输出带 rrf_score 的融合列表</pre>
+<div class="key">📌 RRF <strong>只看排名不看原始分数</strong>，所以向量余弦距离与 BM25 分数量纲不同也能直接相加，且天然抗单路噪声。同一 doc 在两路都靠前 → 总分高。</div>
+<h3>3.2 父文档连坐 expand_parent_recall</h3>
+<pre>def expand_parent_recall(self, fused, max_docs=4, max_extra_per_doc=6):
+    recalled_ids = {c["id"] for c in fused}
+    expanded = list(fused); seen = set(recalled_ids)
+    for parent in fused[:max_docs]:                 # 仅前 4 个 doc 连坐(控成本)
+        doc_id = (parent.get("metadata",{}) or {}).get("doc_id")
+        parent_score = parent.get("rrf_score",0.0) or 0.0
+        sibs = self._sibling_chunks(doc_id, seen)   # 同 doc 的兄弟 chunk
+        for s in sibs[:max_extra_per_doc]:
+            s["rrf_score"] = parent_score * 0.99      # 紧随父 chunk 之后
+            expanded.append(s); seen.add(s["id"])
+    return expanded</pre>
+<div class="note">⚠️ 连坐召回把"同一文档的兄弟 chunk"一并带上，让喂给 LLM 的是完整段落/章节，而不是切碎的孤立句。兄弟 chunk 继承父 chunk 的 <code>rrf_score × 0.99</code>，排在其后、其他文档之前。</div>
+
+<h2>4. ④ 重排 RerankOptimizer + CrossEncoderReranker</h2>
+<p><span class="file">app/rag/reranker.py</span>。这是整条链路最贵的一步，也是工程调优的灵魂。</p>
+<pre>class RerankOptimizer:
+    def optimize(self, query, candidates, pool=60, top_n=25, reranker=None):
+        if not candidates: return []
+        rk = reranker or self._reranker or get_reranker()
+        pooled = sorted(candidates, key=self._score, reverse=True)[:pool]   # 1) 截断 Top-60
+        return rk.rerank(query, pooled, top_k=top_n)                       # 2) 精排 Top-25
+
+class CrossEncoderReranker:
+    def rerank(self, query, candidates, top_k=5):
+        if not candidates: return []
+        try:
+            m = self._ensure()
+            pairs = [(query, c.get("document","")) for c in candidates]
+            scores = m.predict(pairs, show_progress_bar=False)   # 逐对 (query,doc) 前向
+            for c, s in zip(candidates, scores): c["rerank_score"]=float(s)
+            ranked = sorted(candidates, key=lambda x:x["rerank_score"], reverse=True)
+            return ranked[:top_k]
+        except Exception as e:
+            logger.warning(f"Rerank failed, fallback to original order: {e}")
+            return candidates[:top_k]                            # 失败回退原顺序</pre>
+<div class="key">📌 <strong>截断候选池是核心权衡</strong>：Cross-Encoder（BAAI/bge-reranker-base）逐对前向，算力随候选数线性爆炸。先 RRF 截断到 Top-60 再精排到 Top-25——延迟 <strong>11.4s→2.3s</strong>，Recall@5 <strong>93%→98.7%</strong>。即"用召回保上限、用重排提纯"。<code>get_reranker()</code> 用 <code>lru_cache</code> 缓存单例，换模型才重建。</div>
+
+<h2>5. 关键参数速查（config.py）</h2>
+<table>
+<tr><th>参数</th><th>默认</th><th>作用</th></tr>
+<tr><td><code>top_k_vector</code> / <code>top_k_bm25</code></td><td>20 / 20</td><td>两路各自召回量</td></tr>
+<tr><td><code>top_k_final</code></td><td>5</td><td>最终喂给 LLM 的条数</td></tr>
+<tr><td><code>rerank_candidate_pool</code></td><td>60</td><td>重排候选池上限</td></tr>
+<tr><td><code>rerank_top_n</code></td><td>25</td><td>Cross-Encoder 精排输出</td></tr>
+<tr><td><code>parent_recall_enabled</code> / <code>parent_recall_extra</code></td><td>True / 6</td><td>父文档连坐开关与每文档补充数</td></tr>
+<tr><td><code>query_rewrite_enabled</code></td><td>True</td><td>查询改写开关</td></tr>
+<tr><td><code>rerank_model</code></td><td>BAAI/bge-reranker-base</td><td>重排模型</td></tr>
+</table>
+
+<h2>6. 易踩坑</h2>
+<table>
+<tr><th>环节</th><th>坑</th><th>对策</th></tr>
+<tr><td>查询改写</td><td>传 BaseChatModel 而非文本适配器 → 永远回退切分</td><td>用 <code>get_llm_text_callable()</code></td></tr>
+<tr><td>改写回退</td><td>空问题让 <code>per_query[0]</code> 越界</td><td>兜底成原问题 <code>[question]</code></td></tr>
+<tr><td>多 query</td><td>候选数被放大过头</td><td><code>per_q_topk = max(top_k_vector, pool//len(queries))</code> 摊分预算</td></tr>
+<tr><td>重排</td><td>全量候选丢给 Cross-Encoder → 延迟爆炸</td><td>先截断 Top-60 再精排 Top-25</td></tr>
+<tr><td>重排</td><td>模型加载失败卡死问答</td><td>异常回退原顺序 <code>candidates[:top_k]</code></td></tr>
+<tr><td>父文档连坐</td><td>无 doc_id 的 chunk 无法连坐</td><td>阶段1 入库已保证每 chunk 带 doc_id</td></tr>
+</table>
+
+<h2>7. 本阶段该掌握的 5 件事</h2>
+<div class="key">✅ ① 检索入口是 <code>pipeline.retrieve_and_rerank</code> 不是 chat.py；② RRF 融合只看排名；③ 父文档连坐补回完整上下文；④ 重排靠候选池截断控成本；⑤ 改写必须传文本适配器。过关进入阶段3 看 Agent 回环。</div>
+</body>
+</html>

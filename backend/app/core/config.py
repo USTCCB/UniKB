@@ -5,10 +5,31 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal, Optional
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# backend/ 目录 (本文件位于 backend/app/core/config.py).
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+# 所有运行时数据统一落在 backend/data/ 下.
+DATA_DIR = BACKEND_ROOT / "data"
+
+
+def _to_abs_path(value: str) -> str:
+    """把相对路径按 backend/ 根目录解析成绝对路径.
+
+    `./data/chroma` 这类配置是相对**进程 CWD** 的: CWD 一变 (Docker WORKDIR 不同、
+    systemd 启动、测试 monkeypatch.chdir), 数据就会落到意料之外的位置, 或者因为
+    父目录不存在直接 IOError。这里统一锚定到 backend/, 让 CWD 不再影响存储位置。
+    """
+    if not value:
+        return value
+    p = Path(value)
+    if p.is_absolute():
+        return str(p)
+    return str((BACKEND_ROOT / p).resolve())
 
 
 class Settings(BaseSettings):
@@ -69,7 +90,19 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/unikb.db"
     redis_url: str = "redis://localhost:6379/0"
     chroma_persist_dir: str = "./data/chroma"
-    file_storage_dir: str = "./data/files"
+    # 上传文件落盘目录。默认 ./data/uploads —— 必须和上传链路历史上实际使用的
+    # 目录保持一致, 否则改配置驱动的那一刻, 之前上传的文件会全部"找不到"
+    # (原先 documents.py 里硬编码的就是 data/uploads)。改这个值前先迁移已有文件。
+    file_storage_dir: str = "./data/uploads"
+    # BM25 倒排索引的持久化目录 (文件名 bm25_{kb_id}.pkl).
+    bm25_persist_dir: str = "./data"
+    # 会话历史的持久化目录 (文件名 {user}.jsonl).
+    history_storage_dir: str = "./data/history"
+
+    # 存储类路径一律锚定到 backend/ 根目录, 避免随 CWD 漂移 (见 _to_abs_path).
+    _normalize_dirs = field_validator(
+        "chroma_persist_dir", "file_storage_dir", "bm25_persist_dir", "history_storage_dir"
+    )(_to_abs_path)
     # 向量库后端: chroma (默认, 生产推荐) | numpy (纯 Python, 用于 chroma 在当前平台无法运行的兜底).
     # chromadb 在 Windows + Anaconda Python 3.12 上会 ACCESS_VIOLATION, 此时可临时切 numpy.
     vector_store_backend: Literal["chroma", "numpy"] = "chroma"
