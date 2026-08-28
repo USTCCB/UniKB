@@ -1,10 +1,12 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
 import {
   Source,
   appendMessage,
   createSession,
-  listSessions,
   streamChat,
   ensureDevToken,
 } from "@/lib/api";
@@ -14,6 +16,10 @@ type Msg = {
   role: "user" | "assistant";
   content: string;
   sources: Source[];
+  /** 独立于 content 的错误信息; 非空时渲染成错误卡片而不是糊在正文里 */
+  error?: string;
+  /** 正在流式输出(用于显示光标) */
+  streaming?: boolean;
 };
 
 const SUGGESTIONS = [
@@ -22,6 +28,13 @@ const SUGGESTIONS = [
   "产品的定价方案是什么？",
   "混合检索是怎么工作的？",
 ];
+
+/** 只更新最后一条消息(流式增量写入的目标) */
+function patchLast(msgs: Msg[], fn: (m: Msg) => Msg): Msg[] {
+  if (msgs.length === 0) return msgs;
+  const i = msgs.length - 1;
+  return msgs.map((m, idx) => (idx === i ? fn(m) : m));
+}
 
 export default function ChatPage() {
   const [token, setToken] = useState("");
@@ -32,10 +45,21 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [loading, setLoading] = useState(false);
   const [ready, setReady] = useState(false);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+
+  const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    ensureDevToken().then((t) => { setToken(t); setReady(true); });
+    ensureDevToken().then((t) => {
+      setToken(t);
+      setReady(true);
+    });
   }, []);
+
+  // 新消息到达时滚到底部
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages]);
 
   async function ensureSession() {
     if (sessionId) return sessionId;
@@ -45,35 +69,48 @@ export default function ChatPage() {
     return r.session_id;
   }
 
-  async function ask() {
-    const text = q.trim();
-    if (!text || !token) return;
-    setQ("");
+  /**
+   * 发一轮问答。
+   * @param addUser 重新生成时为 false —— 用户消息已在历史里, 只需重跑助手那一轮
+   */
+  async function runAsk(text: string, addUser: boolean) {
+    const trimmed = text.trim();
+    if (!trimmed || !token) return;
 
     const sid = await ensureSession();
     if (!sid) return;
 
-    const userMsg: Msg = { role: "user", content: text, sources: [] };
-    const asstMsg: Msg = { role: "assistant", content: "", sources: [] };
-    setMessages((m) => [...m, userMsg, asstMsg]);
+    if (addUser) {
+      setMessages((m) => [...m, { role: "user", content: trimmed, sources: [] }]);
+    }
+    setMessages((m) => [
+      ...m,
+      { role: "assistant", content: "", sources: [], streaming: true },
+    ]);
     setLoading(true);
 
-    // 落库 user message
-    try {
-      await appendMessage(token, sid, {
-        role: "user",
-        content: text,
-        ts: Date.now() / 1000,
-      });
-    } catch {
-      /* ignore */
+    if (addUser) {
+      try {
+        await appendMessage(token, sid, {
+          role: "user",
+          content: trimmed,
+          ts: Date.now() / 1000,
+        });
+      } catch {
+        /* 落库失败不影响对话本身 */
+      }
     }
 
     let collected = "";
+    // 用局部变量收集引用: 原实现读 asstMsg.sources, 而那是个初始空数组常量,
+    // 流式写回的是 state 里的对象, 结果入库的 sources 永远为空。
+    const collectedSources: Source[] = [];
+    let errMsg = "";
+
     try {
       for await (const evt of streamChat({
         token,
-        question: text,
+        question: trimmed,
         session_id: sid,
         mode,
         top_k: topK,
@@ -81,43 +118,70 @@ export default function ChatPage() {
         if (evt.type === "token") {
           const t = (evt.data as any)?.text ?? "";
           collected += t;
-          setMessages((m) =>
-            m.map((it, idx) =>
-              idx === m.length - 1 ? { ...it, content: it.content + t } : it,
-            ),
-          );
+          setMessages((m) => patchLast(m, (it) => ({ ...it, content: it.content + t })));
         } else if (evt.type === "source") {
           const src = evt.data as Source;
-          setMessages((m) =>
-            m.map((it, idx) =>
-              idx === m.length - 1 ? { ...it, sources: [...it.sources, src] } : it,
-            ),
-          );
+          collectedSources.push(src);
+          setMessages((m) => patchLast(m, (it) => ({ ...it, sources: [...it.sources, src] })));
         } else if (evt.type === "error") {
-          collected += `\n[error] ${(evt.data as any)?.msg ?? ""}`;
-          setMessages((m) =>
-            m.map((it, idx) => (idx === m.length - 1 ? { ...it, content: collected } : it)),
-          );
+          errMsg = (evt.data as any)?.msg ?? "服务端返回错误";
         }
       }
     } catch (e: any) {
-      collected += `\n[error] ${e?.message ?? e}`;
-      setMessages((m) =>
-        m.map((it, idx) => (idx === m.length - 1 ? { ...it, content: collected } : it)),
-      );
+      errMsg = e?.message ?? String(e);
     } finally {
       setLoading(false);
-      // 落库 assistant message
-      try {
-        await appendMessage(token, sid, {
-          role: "assistant",
-          content: collected,
-          sources: asstMsg.sources,
-          ts: Date.now() / 1000,
-        });
-      } catch {
-        /* ignore */
+      setMessages((m) =>
+        patchLast(m, (it) => ({
+          ...it,
+          streaming: false,
+          error: errMsg || undefined,
+        })),
+      );
+      // 只有成功产出内容才落库, 避免把错误文本写进历史
+      if (!errMsg && collected) {
+        try {
+          await appendMessage(token, sid, {
+            role: "assistant",
+            content: collected,
+            sources: collectedSources,
+            ts: Date.now() / 1000,
+          });
+        } catch {
+          /* ignore */
+        }
       }
+    }
+  }
+
+  function ask() {
+    const text = q;
+    if (!text.trim()) return;
+    setQ("");
+    runAsk(text, true);
+  }
+
+  /** 重新生成: 回溯到该助手消息之前最近的用户提问, 截断后重跑 */
+  function regenerate(idx: number) {
+    let question = "";
+    for (let i = idx - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        question = messages[i].content;
+        break;
+      }
+    }
+    if (!question) return;
+    setMessages((m) => m.slice(0, idx));
+    runAsk(question, false);
+  }
+
+  async function copyText(text: string, idx: number) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx(null), 1500);
+    } catch {
+      /* 剪贴板不可用(如非安全上下文)时静默失败 */
     }
   }
 
@@ -126,10 +190,15 @@ export default function ChatPage() {
     setMessages([]);
   }
 
+  // 初始化阶段用骨架屏, 比一行"正在准备"更接近成品观感
   if (!ready) {
     return (
-      <div className="card">
-        <div className="muted">正在准备会话...</div>
+      <div className="chat-page">
+        <div className="card">
+          <div className="skeleton skeleton-line w-45" />
+          <div className="skeleton skeleton-line w-90" />
+          <div className="skeleton skeleton-line w-70" />
+        </div>
       </div>
     );
   }
@@ -144,12 +213,16 @@ export default function ChatPage() {
           </select>
           <select value={topK} onChange={(e) => setTopK(Number(e.target.value))}>
             {[3, 5, 8, 10].map((n) => (
-              <option key={n} value={n}>top_k={n}</option>
+              <option key={n} value={n}>
+                top_k={n}
+              </option>
             ))}
           </select>
           <span className="muted mono">session: {sessionId ?? "(新会话)"}</span>
         </div>
-        <button className="ghost" onClick={newChat}>新会话</button>
+        <button className="ghost" onClick={newChat}>
+          新会话
+        </button>
       </div>
 
       <div className="messages">
@@ -171,34 +244,102 @@ export default function ChatPage() {
             </div>
           </div>
         )}
+
         {messages.map((m, i) => (
-          <div key={i} className={"bubble " + m.role}>
+          <div
+            key={i}
+            className={"bubble " + m.role + (m.error ? " msg-error" : "")}
+          >
             <div className="role">{m.role === "user" ? "你" : "助手"}</div>
+
             <div className="content">
-              {m.content ||
-                (loading && i === messages.length - 1 ? (
-                  <span className="typing">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                ) : (
-                  ""
-                ))}
+              {m.role === "assistant" ? (
+                <div className="md">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    rehypePlugins={[[rehypeHighlight, { ignoreMissing: true }]]}
+                    components={{
+                      a: ({ ...props }) => (
+                        <a {...props} target="_blank" rel="noopener noreferrer" />
+                      ),
+                    }}
+                  >
+                    {m.content}
+                  </ReactMarkdown>
+                  {m.streaming && <span className="stream-cursor" />}
+                </div>
+              ) : (
+                <>
+                  {m.content}
+                  {m.streaming && <span className="stream-cursor" />}
+                </>
+              )}
+              {/* 流式尚未产出首字时显示三点, 避免看起来"卡住了" */}
+              {m.content === "" && !m.error && (
+                <span className="typing">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              )}
             </div>
+
+            {m.error && (
+              <div className="error-box">
+                <span className="e-icon">⚠</span>
+                <div className="e-body">
+                  <div className="e-msg">{m.error}</div>
+                  <div className="e-sub">
+                    可能是模型服务未配置或网络异常，可重试一次。
+                  </div>
+                </div>
+                <button
+                  className="ghost"
+                  style={{ padding: "5px 12px", fontSize: 12 }}
+                  onClick={() => regenerate(i)}
+                >
+                  重试
+                </button>
+              </div>
+            )}
+
             {m.sources.length > 0 && (
               <details className="sources">
                 <summary>引用 {m.sources.length} 条</summary>
                 {m.sources.map((s, j) => (
                   <div key={j} className="source">
-                    <span className="score">{Number(s.score).toFixed(3)}</span>
+                    <span className="score">{Number(s.score).toFixed(3)}</span>{" "}
                     <span className="text">{s.content}</span>
                   </div>
                 ))}
               </details>
             )}
+
+            {/* 消息操作: 悬停显形 */}
+            {!m.streaming && m.content && (
+              <div className="msg-actions">
+                <button
+                  className={"icon-btn" + (copiedIdx === i ? " copied" : "")}
+                  title="复制"
+                  onClick={() => copyText(m.content, i)}
+                >
+                  {copiedIdx === i ? "✓" : "⧉"}
+                </button>
+                {m.role === "assistant" && (
+                  <button
+                    className="icon-btn"
+                    title="重新生成"
+                    disabled={loading}
+                    onClick={() => regenerate(i)}
+                  >
+                    ⟳
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ))}
+        <div ref={bottomRef} />
       </div>
 
       <div className="composer">

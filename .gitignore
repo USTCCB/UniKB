@@ -44,3 +44,9 @@ outputs/internship_detailed.html
 outputs/interview_qa_detailed.html
 outputs/interview_self_intro_qa.html
 outputs/jd_interview_prep.html
+
+# Playwright 演示录屏产物（webm 体积大，不进版本库；录屏脚本本身保留可复用）
+frontend/demo_output/
+
+# TypeScript 增量构建缓存
+*.tsbuildinfo

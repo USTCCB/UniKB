@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import ThemeToggle from "@/components/ThemeToggle";
 
 const TABS = [
   { href: "/chat", label: "Chat" },
@@ -31,10 +32,13 @@ export default function Nav() {
           </Link>
         ))}
       </nav>
-      <span className="status-pill">
-        <i className="dot" />
-        本地演示 · 免登录
-      </span>
+      <div className="row">
+        <span className="status-pill">
+          <i className="dot" />
+          本地演示 · 免登录
+        </span>
+        <ThemeToggle />
+      </div>
     </header>
   );
 }
