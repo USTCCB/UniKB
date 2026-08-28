@@ -12,6 +12,17 @@ UniKB 是一个面向企业知识管理场景的 RAG（Retrieval-Augmented Gener
 
 LLM 支持按 provider/model **按请求切换**: `app.agents.llm_router.get_llm(provider, model)` 接受 provider + model 参数, 内部按 `(provider, model)` 作 cache key (lru_cache)。`get_llm()` 不带参数仍走环境变量里的默认组合, 向后兼容老调用点。
 
+## 演示
+
+完整演示录屏，9 个场景串联：聊天首页 → 深浅色主题切换 → 快捷提问 → 流式回答（打字光标）→ 展开引用溯源 → 消息操作（复制/重新生成）→ Upload 上传 → Sources 检索 → History 历史会话。
+
+📹 [观看演示录屏 (webm, 5.3MB)](docs/demo/unikb_demo.webm)
+
+> webm 在 Chrome / Firefox / Edge 可直接播放；Safari 建议转 mp4。
+> 想自己重新生成：`cd frontend && node demo_screenshot.mjs`（产物在 `frontend/demo_output/`）。
+
+前端能力：Markdown 渲染 + 代码高亮（react-markdown + highlight.js）、深浅色主题切换（CSS 变量 + localStorage 持久化）、消息级操作（复制 / 重新生成）、独立错误态与重试、流式输出光标、骨架屏。
+
 ## 核心特性
 
 - 混合检索：BM25 + 向量语义 + RRF 融合
