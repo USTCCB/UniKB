@@ -171,7 +171,10 @@ async def run_rag(
         )
         contexts, ids, scores = _format_contexts(reranked, top_k)
 
-        ctx_text = "\n\n".join(f"[{i + 1}] {c[:600]}" for i, c in enumerate(contexts))
+        # 截断上限走配置, 与 API 链路 / Agent 工具共用 (原先这里写死 600,
+        # 比默认 chunk_size 还短, 长 chunk 的文末内容会被静默切掉)。
+        limit = getattr(settings, "context_snippet_chars", 2000)
+        ctx_text = "\n\n".join(f"[{i + 1}] {c[:limit]}" for i, c in enumerate(contexts))
         prompt = _PROMPT_TEMPLATE.format(contexts=ctx_text or "(无)", question=question)
 
         try:

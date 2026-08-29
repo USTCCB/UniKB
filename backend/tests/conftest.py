@@ -63,6 +63,10 @@ def pytest_configure(config):  # noqa: ARG001
     # sqlite 用正斜杠, 避免 Windows 反斜杠在 URL 里被当转义.
     db_path = (data_root / "unikb_test.db").as_posix()
     _setdefault("DATABASE_URL", f"sqlite:///{db_path}")
+    # 整棵数据目录一起搬走: kb_registry.json 不走下面的 *_PERSIST_DIR 配置,
+    # 而是直接挂在 DATA_DIR 上。只搬那几个子目录的话, 测试仍会写开发者真实的
+    # backend/data/kb_registry.json, 一次 pytest 就把本地知识库注册表冲掉。
+    _setdefault("UNIKB_DATA_DIR", str(data_root))
     for key, sub in (
         ("FILE_STORAGE_DIR", "files"),
         ("CHROMA_PERSIST_DIR", "chroma"),

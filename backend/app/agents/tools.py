@@ -2,6 +2,7 @@
 from __future__ import annotations
 from langchain_core.tools import tool
 
+from app.core.config import settings
 from app.rag.reranker import get_reranker
 from app.rag.retriever import get_retriever
 from app.agents.safe_eval import safe_eval, SafeEvalError
@@ -22,9 +23,13 @@ def build_tools(kb_id="default"):
         if not reranked:
             return "未检索到相关文档。"
         lines = []
+        # 截断上限走配置, 不再写死 300 —— 否则 chunk 后半段内容 (定价、结论等
+        # 常在文末) 会在 Agent 链路被静默丢掉。与 RAG 主链路共用同一个配置,
+        # 保证两条路径看到一样长的上下文。
+        limit = getattr(settings, "context_snippet_chars", 2000)
         for i, r in enumerate(reranked, 1):
             doc = r.get("document", "")
-            snippet = doc[:300].replace("\n", " ")
+            snippet = doc[:limit].replace("\n", " ")
             score = r.get("rerank_score", 0)
             lines.append("[" + str(i) + "] (score=" + format(score, ".3f") + ") " + snippet)
         return "\n".join(lines)

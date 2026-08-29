@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Optional
@@ -14,7 +15,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # backend/ 目录 (本文件位于 backend/app/core/config.py).
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 # 所有运行时数据统一落在 backend/data/ 下.
-DATA_DIR = BACKEND_ROOT / "data"
+#
+# 允许用 UNIKB_DATA_DIR 整体覆盖: `kb_registry.json` 这类文件不走
+# `*_PERSIST_DIR` 系列配置, 而是直接拼在 DATA_DIR 上, 所以只重定向那几个
+# PERSIST_DIR 是拦不住的 —— 跑一次 pytest 就会把开发者本地的知识库注册表
+# 冲掉 (表现为重启后端后"知识库不存在", 但 bm25/vector 文件还在磁盘上)。
+DATA_DIR = Path(os.environ.get("UNIKB_DATA_DIR") or (BACKEND_ROOT / "data"))
 
 
 def _to_abs_path(value: str) -> str:
@@ -153,6 +159,16 @@ class Settings(BaseSettings):
     top_k_vector: int = 20
     top_k_bm25: int = 20
     top_k_final: int = 5
+    # 每条召回结果拼进 LLM 上下文的字符上限, RAG 主链路 / 评估链路 / Agent 工具
+    # 三条路径共用, 保证行为一致。
+    #
+    # 这个值原先在三处各写死一次 (tools.py 300, chat.py 600, pipeline.py 600),
+    # 都小于默认 adaptive_chunk_size, 于是长 chunk 的后半段 —— 很多文档正好把
+    # "定价 / 结论 / 注意事项" 放在文末 —— 会被静默切掉。后果不是报错, 而是模型
+    # 含糊其辞: Agent 链路答"未找到相关信息"、calculator 拿不到数字所以永不触发,
+    # 而 RAG 主链路又会抱怨"原文此处被截断"。这类"答案似是而非"的问题排查成本
+    # 极高, 因为链路全是 200 OK。
+    context_snippet_chars: int = Field(default=2000, ge=200, le=20000)
 
     # ===== RAG 质量调优 (来自 RAG 知识库工程实践) =====
     # 1) 文档清洗: 占 RAG 质量调优 ~60% 精力, 42 条正则规则去除噪声.

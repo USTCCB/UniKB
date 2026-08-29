@@ -3,14 +3,21 @@
 全部用标准库 urllib，无第三方依赖。
 """
 import json
+import os
+import sys
 import time
 import urllib.request
 import urllib.error
 from pathlib import Path
 
 BASE = "http://127.0.0.1:8000"
-SAMPLE_DOCX = r"E:\UniKB-main\data\samples\面试演示产品方案.docx"
-KB_ID = "kb-demo"
+SAMPLE_DOCX = os.environ.get(
+    "UNIKB_SAMPLE_DOCX",
+    r"E:\UniKB-main\data\samples\面试演示产品方案.docx",
+)
+# 知识库 id 可覆盖: `python run_demo.py kb-xxx` 或 `DEMO_KB_ID=kb-xxx python run_demo.py`。
+# 录屏演示用独立 id, 避免把开发时随手上传的文档混进演示画面。
+KB_ID = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("DEMO_KB_ID", "kb-demo")
 
 
 def _post(url, payload=None, token=None, files=None):

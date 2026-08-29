@@ -12,8 +12,10 @@ from loguru import logger
 from app.agents.graph import build_agent_graph, new_agent_state
 from app.agents.llm_router import get_llm
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.kb_registry import ensure_kb_for_read
 from app.core.rate_limit import check_chat_quota
+from app.core.text_utils import ThinkBlockFilter, strip_think
 from app.rag.pipeline import retrieve_and_rerank
 from app.rag.retriever import get_retriever
 from app.schemas.chat import ChatRequest, ChatResponse, SourceItem
@@ -45,9 +47,13 @@ router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 
 def _build_prompt(question, contexts):
     parts = []
+    # 截断上限走配置, 与 Agent 工具 / 评估链路共用。原先写死 600, 比默认
+    # chunk_size 还短, 长 chunk 文末(定价 / 结论)被切掉后, 模型会在回答里
+    # 抱怨"原文此处被截断", 而不是干脆答不知道。
+    limit = getattr(settings, "context_snippet_chars", 2000)
     for i, c in enumerate(contexts):
         doc = c.get("document", "") or ""
-        parts.append("[" + str(i + 1) + "] " + doc[:600])
+        parts.append("[" + str(i + 1) + "] " + doc[:limit])
     ctx_text = "\n\n".join(parts)
     return (
         "你是一个严谨的企业知识库助手。请严格基于检索结果回答用户问题，"
@@ -87,7 +93,8 @@ async def chat(req: ChatRequest, request: Request, user: str = Depends(get_curre
             doc_id=doc_id, chunk_id=chunk_id, content=content, score=score, metadata=meta,
         ))
     sid = req.session_id or ("sess_" + uuid.uuid4().hex[:8])
-    return ChatResponse(answer=resp.content, session_id=sid, sources=sources, usage={})
+    # 清洗: 推理模型可能把 <think>...</think> 思考过程混进 content.
+    return ChatResponse(answer=strip_think(resp.content), session_id=sid, sources=sources, usage={})
 
 
 @router.post("/stream", summary="SSE 流式问答")
@@ -173,7 +180,7 @@ async def chat_stream(req: ChatRequest, request: Request, user: str = Depends(ge
                             ) + "\n\n"
                             return
                         elif kind == "done":
-                            final_text = payload or ""
+                            final_text = strip_think(payload or "")
                             break
                 finally:
                     # 客户端断开 / 生成器被关闭 (GeneratorExit) / 出错, 都置位让
@@ -207,11 +214,21 @@ async def chat_stream(req: ChatRequest, request: Request, user: str = Depends(ge
             # run_in_executor 返回迭代器本身是阻塞的, 我们用一个 async 包装,
             # 让每轮 token 在 threadpool 里生成, 通过 queue 喂给 asyncio.
             from app.core.streaming import sync_iter_to_async
+            # 推理模型会把 <think>...</think> 思考过程混在 content 里流式吐出;
+            # 用状态机过滤器在 token 级别掐掉, 避免思考块在前端一闪而过.
+            # (标签可能被切到两个 chunk 之间, 所以不能逐 chunk 简单 replace)
+            think_filter = ThinkBlockFilter()
             async for token in sync_iter_to_async(get_llm().stream(prompt)):
                 # token 是 AIMessageChunk, 取出 .content 才能 JSON 序列化.
-                text = getattr(token, "content", token) if token else ""
+                raw = getattr(token, "content", token) if token else ""
+                if not raw:
+                    continue
+                text = think_filter.feed(raw if isinstance(raw, str) else str(raw))
                 if text:
                     yield "data: " + json.dumps({"type": "token", "data": {"text": text}}, ensure_ascii=False) + "\n\n"
+            tail = think_filter.flush()
+            if tail:
+                yield "data: " + json.dumps({"type": "token", "data": {"text": tail}}, ensure_ascii=False) + "\n\n"
             yield "data: {\"type\":\"done\"}\n\n"
         except Exception as e:
             logger.exception("stream error: " + str(e))

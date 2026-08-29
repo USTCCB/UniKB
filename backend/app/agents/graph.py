@@ -30,6 +30,7 @@ from langgraph.graph import END, StateGraph
 from app.agents.llm_router import get_llm
 from app.agents.tools import build_tools
 from app.core.config import settings
+from app.core.text_utils import strip_think
 
 
 # 最大 reviewer 回环次数 (这是 retry 总数, 含第 0 次首跑). 超过强制结束.
@@ -227,7 +228,9 @@ def planner_node(state):
     llm = get_llm()
     msgs = [SystemMessage(content=PLANNER_SYS), state["messages"][-1]]
     out = llm.invoke(msgs)
-    raw = out.content if hasattr(out, "content") else str(out)
+    # 推理模型可能把 <think>...</think> 思考过程混进 content, 会让下面的 JSON
+    # 解析直接失败 (表现为"永远走不到工具分支"), 所以先剥掉再解析.
+    raw = strip_think(out.content if hasattr(out, "content") else str(out))
     decision = _parse_planner_decision(raw)
     state["plan"] = raw
     state["trace"] = _append_trace(
@@ -314,7 +317,8 @@ def coder_node(state):
     prompt = "用户问题：" + user_q + "\n\n检索/工具结果：\n" + retrieved + "\n\n请基于上述结果给出最终回答。"
     msgs = [SystemMessage(content=CODER_SYS), HumanMessage(content=prompt)]
     out = llm.invoke(msgs)
-    state["draft"] = out.content if hasattr(out, "content") else str(out)
+    # 剥掉思考块, 否则最终回答正文会带上模型的英文独白.
+    state["draft"] = strip_think(out.content if hasattr(out, "content") else str(out))
     state["trace"] = _append_trace(state, "coder", state["draft"])
     return state
 
@@ -338,7 +342,8 @@ def reviewer_node(state):
     prompt = "用户问题：" + user_q + "\n\n草稿：\n" + draft + "\n\n请审查并按 JSON 格式输出决策."
     msgs = [SystemMessage(content=REVIEWER_SYS), HumanMessage(content=prompt)]
     out = llm.invoke(msgs)
-    raw = out.content if hasattr(out, "content") else str(out)
+    # 同 planner: reviewer 要输出严格 JSON, 思考块会污染解析.
+    raw = strip_think(out.content if hasattr(out, "content") else str(out))
     decision = _parse_reviewer_decision(raw)
 
     passed = bool(decision.get("pass"))
