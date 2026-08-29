@@ -21,53 +21,6 @@ LLM 支持按 provider/model **按请求切换**: `app.agents.llm_router.get_llm
 > 完整版：**[下载 demo.mp4](https://github.com/USTCCB/UniKB/releases/download/v0.2.0/demo.mp4)**
 > （0.74 MB，1440×900，H.264，14.5 秒；GIF 是同一份录屏压出来的预览，2.33 MB）
 
-**这是真录屏，不是 AI 生成的示意动画。** 无头 Chromium 真实打开 `localhost:3000`、
-真实调用后端 SSE 接口，画面里每一个字都是模型当场流式吐出来的 —— 包括末尾那道
-`1280 元 × 85% × 20 = 21,760 元` 报价，是模型读了检索到的商务规则自己算的，不是写死的文案。
-
-| 时间 | 画面 |
-|---|---|
-| 0.0–1.2s | 聊天首页加载（深色主题） |
-| 1.2–2.2s | 主题切换：深色 → 浅色 → 深色 |
-| 2.2–6.5s | 点快捷问题「混合检索是怎么工作的？」→ 流式回答（打字光标逐字输出） |
-| 6.5–8.0s | 展开引用溯源；悬停助手消息展示「复制 / 重新生成」 |
-| 8.0–14.5s | 追问「企业版买 20 个账号多少钱？」→ 基于检索到的商务规则算出 21,760 元 |
-
-前端能力：Markdown 渲染 + 代码高亮（react-markdown + highlight.js）、深浅色主题切换（CSS 变量 + localStorage 持久化）、消息级操作（复制 / 重新生成）、独立错误态与重试、流式输出光标、骨架屏。
-
-### 重新录一份
-
-```bash
-# 1. 起服务。前端指向独立的演示知识库, 避免把开发时随手上传的文档混进画面。
-cd backend  && python run_demo.py kb-unikb-demo        # 灌示例文档
-cd frontend && NEXT_PUBLIC_DEMO_KB=kb-unikb-demo npm run dev
-
-# 2. 录屏 -> 转码, 产物落在 docs/demo/
-cd frontend && node record_demo.mjs
-python scripts/build_demo_assets.py
-```
-
-`build_demo_assets.py` 会自己找 ffmpeg，顺序是 `FFMPEG` 环境变量 → PATH →
-`imageio-ffmpeg` 自带的二进制。Windows 上系统多半没装 ffmpeg，但只要装过 imageio
-就会有那个 85 MB 的完整构建（带 libx264 / libvpx），脚本能直接用。
-
-### 录屏踩坑
-
-1. **`page.video().saveAs()` 在 Windows 上会挂死**，脚本永远不退出。改成不调它：
-   让 Playwright 自己写随机名 webm，关掉 context 后再 `fs.renameSync` 改名。
-2. **`context.close()` 会卡在未关闭的 SSE 流上**。先 `page.evaluate(() => window.stop())`
-   掐掉页面请求，再给 `close()` 套 `Promise.race` 超时，最后 `process.exit(0)` 强制退出。
-3. **流式输出期间不要用 Playwright locator**。节点每收到一个 token 就重渲染，
-   locator 的自动重试会一直等不到稳定状态。改用 `page.evaluate` 直接读 DOM。
-4. **判断「回答已出现」时，基线气泡数必须在点发送之前采集**。前端在点击的同一
-   时刻就把空气泡插进了 DOM，发送后再采基线会把空气泡算进去，于是「气泡数变多」
-   永远不成立 —— 第二轮提问会白白空等到超时，录进视频就是 30 秒静止画面。
-5. **webm 没有 duration 元数据**（`ffprobe` 读出来是 `Duration: N/A`），GitHub 和
-   部分播放器没法显示时长和拖进度条；Safari 也不支持 VP8。所以必须转 H.264 MP4，
-   顺便挪 moov 到文件头（`+faststart`）让网页点开就能播。
-6. **主题切换只有 1 秒**，抽帧采样很容易正好错过。校验时用像素均值判断更可靠：
-   浅色主题整帧均值 ≈ 245，深色 ≈ 17，一眼就能确认这段到底录进去没有。
-
 ## 核心特性
 
 - 混合检索：BM25 + 向量语义 + RRF 融合
