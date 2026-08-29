@@ -48,5 +48,9 @@ outputs/jd_interview_prep.html
 # Playwright 演示录屏产物（webm 体积大，不进版本库；录屏脚本本身保留可复用）
 frontend/demo_output/
 
+# 旧版演示录屏：webm 5.5MB 且 Safari 不支持 VP8，已被 demo.mp4 / demo.gif 取代。
+# 注意别写成 docs/demo/ 通配 —— mp4 与 gif 是 README 直接引用的正式产物，必须入库。
+docs/demo/unikb_demo.webm
+
 # TypeScript 增量构建缓存
 *.tsbuildinfo

@@ -2,7 +2,7 @@
 
 > Multi-Agent + MCP + Hybrid Search + Full-Stack。
 
-[![CI](https://github.com/USTCCB/UniKB/actions/workflows/ci.yml/badge.svg)](https://github.com/USTCCB/UniKB/actions) [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)]() [![FastAPI](https://img.shields.io/badge/FastAPI-0.116%2B-009688)]() [![LangGraph](https://img.shields.io/badge/LangGraph-0.2%2B-orange)]() [![MCP](https://img.shields.io/badge/MCP-1.0-purple)]() [![License](https://img.shields.io/badge/license-MIT-green)]()
+[![CI](https://github.com/USTCCB/UniKB/actions/workflows/ci.yml/badge.svg)](https://github.com/USTCCB/UniKB/actions) [![Release](https://img.shields.io/github/v/release/USTCCB/UniKB)](https://github.com/USTCCB/UniKB/releases) [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)]() [![FastAPI](https://img.shields.io/badge/FastAPI-0.116%2B-009688)]() [![LangGraph](https://img.shields.io/badge/LangGraph-0.2%2B-orange)]() [![MCP](https://img.shields.io/badge/MCP-1.0-purple)]() [![License](https://img.shields.io/badge/license-MIT-green)]()
 
 ## 简介
 
@@ -12,16 +12,61 @@ UniKB 是一个面向企业知识管理场景的 RAG（Retrieval-Augmented Gener
 
 LLM 支持按 provider/model **按请求切换**: `app.agents.llm_router.get_llm(provider, model)` 接受 provider + model 参数, 内部按 `(provider, model)` 作 cache key (lru_cache)。`get_llm()` 不带参数仍走环境变量里的默认组合, 向后兼容老调用点。
 
-## 演示
+## 🎬 效果演示
 
-完整演示录屏，9 个场景串联：聊天首页 → 深浅色主题切换 → 快捷提问 → 流式回答（打字光标）→ 展开引用溯源 → 消息操作（复制/重新生成）→ Upload 上传 → Sources 检索 → History 历史会话。
+<p align="center">
+  <img src="docs/demo/demo.gif" width="820" alt="UniKB 演示：提问 → 流式回答 → 引用溯源">
+</p>
 
-📹 [观看演示录屏 (webm, 5.3MB)](docs/demo/unikb_demo.webm)
+> 完整版：**[下载 demo.mp4](https://github.com/USTCCB/UniKB/releases/download/v0.2.0/demo.mp4)**
+> （0.74 MB，1440×900，H.264，14.5 秒；GIF 是同一份录屏压出来的预览，2.33 MB）
 
-> webm 在 Chrome / Firefox / Edge 可直接播放；Safari 建议转 mp4。
-> 想自己重新生成：`cd frontend && node demo_screenshot.mjs`（产物在 `frontend/demo_output/`）。
+**这是真录屏，不是 AI 生成的示意动画。** 无头 Chromium 真实打开 `localhost:3000`、
+真实调用后端 SSE 接口，画面里每一个字都是模型当场流式吐出来的 —— 包括末尾那道
+`1280 元 × 85% × 20 = 21,760 元` 报价，是模型读了检索到的商务规则自己算的，不是写死的文案。
+
+| 时间 | 画面 |
+|---|---|
+| 0.0–1.2s | 聊天首页加载（深色主题） |
+| 1.2–2.2s | 主题切换：深色 → 浅色 → 深色 |
+| 2.2–6.5s | 点快捷问题「混合检索是怎么工作的？」→ 流式回答（打字光标逐字输出） |
+| 6.5–8.0s | 展开引用溯源；悬停助手消息展示「复制 / 重新生成」 |
+| 8.0–14.5s | 追问「企业版买 20 个账号多少钱？」→ 基于检索到的商务规则算出 21,760 元 |
 
 前端能力：Markdown 渲染 + 代码高亮（react-markdown + highlight.js）、深浅色主题切换（CSS 变量 + localStorage 持久化）、消息级操作（复制 / 重新生成）、独立错误态与重试、流式输出光标、骨架屏。
+
+### 重新录一份
+
+```bash
+# 1. 起服务。前端指向独立的演示知识库, 避免把开发时随手上传的文档混进画面。
+cd backend  && python run_demo.py kb-unikb-demo        # 灌示例文档
+cd frontend && NEXT_PUBLIC_DEMO_KB=kb-unikb-demo npm run dev
+
+# 2. 录屏 -> 转码, 产物落在 docs/demo/
+cd frontend && node record_demo.mjs
+python scripts/build_demo_assets.py
+```
+
+`build_demo_assets.py` 会自己找 ffmpeg，顺序是 `FFMPEG` 环境变量 → PATH →
+`imageio-ffmpeg` 自带的二进制。Windows 上系统多半没装 ffmpeg，但只要装过 imageio
+就会有那个 85 MB 的完整构建（带 libx264 / libvpx），脚本能直接用。
+
+### 录屏踩坑
+
+1. **`page.video().saveAs()` 在 Windows 上会挂死**，脚本永远不退出。改成不调它：
+   让 Playwright 自己写随机名 webm，关掉 context 后再 `fs.renameSync` 改名。
+2. **`context.close()` 会卡在未关闭的 SSE 流上**。先 `page.evaluate(() => window.stop())`
+   掐掉页面请求，再给 `close()` 套 `Promise.race` 超时，最后 `process.exit(0)` 强制退出。
+3. **流式输出期间不要用 Playwright locator**。节点每收到一个 token 就重渲染，
+   locator 的自动重试会一直等不到稳定状态。改用 `page.evaluate` 直接读 DOM。
+4. **判断「回答已出现」时，基线气泡数必须在点发送之前采集**。前端在点击的同一
+   时刻就把空气泡插进了 DOM，发送后再采基线会把空气泡算进去，于是「气泡数变多」
+   永远不成立 —— 第二轮提问会白白空等到超时，录进视频就是 30 秒静止画面。
+5. **webm 没有 duration 元数据**（`ffprobe` 读出来是 `Duration: N/A`），GitHub 和
+   部分播放器没法显示时长和拖进度条；Safari 也不支持 VP8。所以必须转 H.264 MP4，
+   顺便挪 moov 到文件头（`+faststart`）让网页点开就能播。
+6. **主题切换只有 1 秒**，抽帧采样很容易正好错过。校验时用像素均值判断更可靠：
+   浅色主题整帧均值 ≈ 245，深色 ≈ 17，一眼就能确认这段到底录进去没有。
 
 ## 核心特性
 
