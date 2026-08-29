@@ -9,6 +9,7 @@ import {
   createSession,
   streamChat,
   ensureDevToken,
+  DEMO_KB,
 } from "@/lib/api";
 import Link from "next/link";
 
@@ -22,11 +23,14 @@ type Msg = {
   streaming?: boolean;
 };
 
+// 快捷问题: 对齐预置示例文档 (`data/samples/面试演示产品方案.docx`) 的内容,
+// 保证开箱即问就能拿到有引用的真实回答, 而不是"未找到相关信息".
+// 最后一条会触发 calculator 工具, 顺带演示多 Agent 里的计算分支。
 const SUGGESTIONS = [
-  "UniKB 支持哪些 LLM？",
-  "如何启用 LangFuse？",
-  "产品的定价方案是什么？",
+  "UniKB 的产品定位是什么？",
+  "它支持上传哪些文档格式？",
   "混合检索是怎么工作的？",
+  "企业版买 20 个账号多少钱？",
 ];
 
 /** 只更新最后一条消息(流式增量写入的目标) */
@@ -64,7 +68,9 @@ export default function ChatPage() {
   async function ensureSession() {
     if (sessionId) return sessionId;
     if (!token) return null;
-    const r = await createSession(token, { title: "新会话", mode });
+    // 显式带 kb_id: 否则后端会落成 "default", 与实际检索用的知识库不一致,
+    // 历史页里看到的库名是错的。
+    const r = await createSession(token, { title: "新会话", mode, kb_id: DEMO_KB });
     setSessionId(r.session_id);
     return r.session_id;
   }

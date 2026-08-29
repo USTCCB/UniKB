@@ -7,7 +7,10 @@ const API = (process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000")
   .replace(/\/+$/, "");
 
 // 本地演示默认知识库（已预置示例文档，免登录即可对话）
-export const DEMO_KB = "kb-demo";
+// 可用 NEXT_PUBLIC_DEMO_KB 覆盖: 录屏 / 多套环境演示时指向独立知识库,
+// 避免把开发时随手上传的文档(个人简历等)混进演示画面。
+export const DEMO_KB = (process.env.NEXT_PUBLIC_DEMO_KB || "kb-demo")
+  .trim();
 
 export type Source = {
   doc_id?: string;
